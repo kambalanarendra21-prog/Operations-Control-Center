@@ -271,8 +271,8 @@
       </div>
     </header>
 
-    <!-- Workspace Navigation Bar (3x5 Equal-Width Grid with Respective Tool Colors) -->
-    <nav id="workspaceNav" class="bg-slate-900 border border-slate-800 rounded-2xl p-2 shadow-lg grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-1.5">
+    <!-- Workspace Navigation Bar (Equal-Width Grid with Respective Tool Colors) -->
+    <nav id="workspaceNav" class="bg-slate-900 border border-slate-800 rounded-2xl p-2 shadow-lg grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-8 gap-1.5">
       <button type="button" onclick="switchTab('dns')" id="tab-btn-dns" class="tab-btn text-center truncate px-2.5 py-2 rounded-xl text-xs font-semibold">1. Bulk DNS</button>
       <button type="button" onclick="switchTab('csv')" id="tab-btn-csv" class="tab-btn text-center truncate px-2.5 py-2 rounded-xl text-xs font-semibold">2. CSV Import</button>
       <button type="button" onclick="switchTab('ssl')" id="tab-btn-ssl" class="tab-btn text-center truncate px-2.5 py-2 rounded-xl text-xs font-semibold">3. SSL &amp; Cache</button>
@@ -288,10 +288,11 @@
       <button type="button" onclick="switchTab('guide')" id="tab-btn-guide" class="tab-btn text-center truncate px-2.5 py-2 rounded-xl text-xs font-semibold">13. API Guide Book</button>
       <button type="button" onclick="switchTab('convert')" id="tab-btn-convert" class="tab-btn text-center truncate px-2.5 py-2 rounded-xl text-xs font-semibold">14. Text Studio</button>
       <button type="button" onclick="switchTab('renew')" id="tab-btn-renew" class="tab-btn text-center truncate px-2.5 py-2 rounded-xl text-xs font-semibold">15. Auto-Renew</button>
+      <button type="button" onclick="switchTab('sitecheck')" id="tab-btn-sitecheck" class="tab-btn text-center truncate px-2.5 py-2 rounded-xl text-xs font-semibold">16. Site Checker</button>
     </nav>
 
     <!-- ===================================================================== -->
-    <!-- TAB 0: HOME (LAUNCHPAD + BALANCED 5x3 GRID + TOUR + THEME SWITCHER)   -->
+    <!-- TAB 0: HOME (LAUNCHPAD + WORKSPACES GRID + TOUR + THEME SWITCHER)     -->
     <!-- ===================================================================== -->
     <section id="panel-home" class="tab-panel space-y-7 pt-2">
       <!-- Top-Right Tour & Theme Bar -->
@@ -383,10 +384,10 @@
         </div>
       </div>
 
-      <!-- Workspaces & Tools Grid (Balanced 5 x 3 Grid = 15 Cards, Zero Orphan Slots) -->
+      <!-- Workspaces & Tools Grid (16 Modules) -->
       <div class="space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span class="font-bold uppercase tracking-wider text-slate-400">Workspaces &amp; Tools (15 Modules)</span>
+          <span class="font-bold uppercase tracking-wider text-slate-400">Workspaces &amp; Tools (16 Modules)</span>
           <span class="font-mono text-[11px] text-slate-500">Select any card to launch its dedicated tool</span>
         </div>
 
@@ -539,6 +540,16 @@
             </div>
             <h3 class="font-bold text-sm" style="color: #34d399;">15. Domain Auto-Renew</h3>
             <p class="text-xs text-slate-400 leading-relaxed">Bulk enable, disable, or audit domain auto-renewal across Cloudflare, Dynadot, GoDaddy, and Namecheap.</p>
+          </div>
+
+          <div onclick="switchTab('sitecheck')" class="home-card cursor-pointer bg-slate-900 rounded-2xl p-5 space-y-2.5 transition group shadow-lg relative overflow-hidden" style="border: 1px solid rgba(56,189,248,0.4);">
+            <div class="absolute top-0 left-0 right-0 h-1" style="background: linear-gradient(90deg, #38bdf8, #10b981, #eab308);"></div>
+            <div class="flex items-center justify-between">
+              <div class="w-9 h-9 rounded-xl flex items-center justify-center" style="background: rgba(56,189,248,0.15); border: 1px solid rgba(56,189,248,0.35); color: #38bdf8;">🩺</div>
+              <span class="text-xs font-semibold group-hover:translate-x-0.5 transition" style="color: #38bdf8;">Launch ›</span>
+            </div>
+            <h3 class="font-bold text-sm" style="color: #38bdf8;">16. Bulk Website Status Checker</h3>
+            <p class="text-xs text-slate-400 leading-relaxed">Bulk live health check for hundreds/thousands of domains with HTTP codes, response times, exact errors, live previews, &amp; CSV/Excel export.</p>
           </div>
         </div>
       </div>
@@ -1718,7 +1729,7 @@
         <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4" style="border-bottom: 1px solid #e2e8f0;">
           <div>
             <h3 class="text-lg font-extrabold" style="color: #c2410c;">📘 13. Visual API Key, Token &amp; Session Creation Guide Book</h3>
-            <p class="text-xs mt-1" style="color: #475569;">Light, high-contrast symbol-guided setup manual for all integrations used across Tabs 1–15.</p>
+            <p class="text-xs mt-1" style="color: #475569;">Light, high-contrast symbol-guided setup manual for all integrations used across Tabs 1–16.</p>
           </div>
           <div class="flex flex-wrap items-center gap-2 text-[11px] font-bold">
             <span class="px-2.5 py-1 rounded-lg" style="background: #e0f2fe; border: 1px solid #7dd3fc; color: #0369a1;">🌐 Portal</span>
@@ -1941,9 +1952,9 @@
     </section>
 
     <!-- ===================================================================== -->
-    <!-- TAB 15: DOMAIN AUTO-RENEW MANAGEMENT                                  -->
+    <!-- TAB 15: DOMAIN AUTO-RENEW MANAGEMENT (FULL-WIDTH RESULTS LAYOUT)      -->
     <!-- ===================================================================== -->
-    <section id="panel-renew" class="tab-panel hidden space-y-5">
+    <section id="panel-renew" class="tab-panel hidden w-full max-w-none space-y-5">
       <div class="cf-cred-bar bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-lg"></div>
 
       <form id="form-renew" onsubmit="event.preventDefault(); runBulkAutoRenew();" class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-5">
@@ -2028,17 +2039,132 @@
         </button>
       </form>
 
-      <div id="results-slot-renew"></div>
+      <!-- Full-Width Live Execution Results Slot for Tab 15 -->
+      <div id="results-slot-renew" class="w-full"></div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- TAB 16: BULK WEBSITE STATUS CHECKER                                   -->
+    <!-- ===================================================================== -->
+    <section id="panel-sitecheck" class="tab-panel hidden w-full max-w-none space-y-5">
+      <form id="form-sitecheck" onsubmit="event.preventDefault(); runBulkSiteCheck();" class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+          <div class="min-w-0">
+            <h3 class="text-base font-bold text-sky-400">🩺 16. Bulk Website Status Checker</h3>
+            <p class="text-xs text-slate-400 mt-0.5">Run real live HTTP/HTTPS, DNS, and SSL checks across hundreds or thousands of domains with live previews, error diagnostics, and CSV/Excel export.</p>
+          </div>
+          <span class="font-mono text-[11px] font-bold px-3 py-1 rounded-full bg-sky-500/15 border border-sky-500/35 text-sky-300 shrink-0">Live Health Check • Unlimited Domains</span>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+          <div class="space-y-1.5 min-w-0">
+            <label for="scPathInput" class="block h-4 leading-4 text-[11px] font-bold uppercase tracking-wider text-slate-400 truncate">Check Path</label>
+            <input type="text" id="scPathInput" value="/" placeholder="/" class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-3 font-mono text-xs text-slate-100" />
+          </div>
+
+          <div class="space-y-1.5 min-w-0">
+            <label for="scTimeoutInput" class="block h-4 leading-4 text-[11px] font-bold uppercase tracking-wider text-slate-400 truncate">Timeout (Seconds)</label>
+            <input type="number" id="scTimeoutInput" value="10" min="3" max="30" class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-3 font-mono text-xs text-slate-100" />
+          </div>
+
+          <div class="space-y-1.5 min-w-0">
+            <label for="scRedirectsSelect" class="block h-4 leading-4 text-[11px] font-bold uppercase tracking-wider text-slate-400 truncate">Redirects</label>
+            <select id="scRedirectsSelect" class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-3 text-xs font-semibold text-slate-100">
+              <option value="true" selected>Follow Redirects (301/302)</option>
+              <option value="false">Do Not Follow Redirects</option>
+            </select>
+          </div>
+
+          <div class="space-y-1.5 min-w-0">
+            <label for="scCsvUpload" class="block h-4 leading-4 text-[11px] font-bold uppercase tracking-wider text-slate-400 truncate">Upload Domain List (.txt / .csv)</label>
+            <input type="file" id="scCsvUpload" accept=".txt,.csv" onchange="importSiteCheckFile(this)" class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-2 py-1.5 text-xs text-slate-200" />
+          </div>
+        </div>
+
+        <div class="space-y-2 min-w-0">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <label for="scDomainsInput" class="text-xs font-bold uppercase tracking-wider text-slate-300 truncate">Domains to Check (One per line or comma-separated)</label>
+              <span id="scDomainsCount" class="font-mono text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-sky-500/15 border border-sky-500/35 text-sky-300 shrink-0">0 domains</span>
+            </div>
+            <button type="button" onclick="cleanTextareaDomains('scDomainsInput'); syncSiteCheckDomainCount();" class="text-xs font-semibold px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-400 transition shrink-0 whitespace-nowrap">🧹 Clean &amp; Deduplicate</button>
+          </div>
+          <textarea id="scDomainsInput" rows="7" oninput="syncSiteCheckDomainCount()" placeholder="example.com&#10;openai.com&#10;cloudflare.com" class="w-full min-w-0 bg-slate-950 border border-slate-700 rounded-xl p-3 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"></textarea>
+        </div>
+
+        <button type="submit" id="btnRunSiteCheck" class="keep-white w-full py-3 rounded-xl font-extrabold text-sm text-white shadow-lg transition hover:opacity-95" style="background: linear-gradient(90deg, #0ea5e9, #10b981);">
+          🩺 Check Websites Now
+        </button>
+      </form>
+
+      <!-- Full-Width Summary & Results Panel -->
+      <div id="scResultsCard" class="hidden w-full bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="rounded-xl p-3.5 bg-slate-950 border border-slate-800">
+            <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Total Checked</div>
+            <div id="scCountTotal" class="text-2xl font-extrabold font-mono text-sky-400 mt-0.5">0</div>
+          </div>
+          <div class="rounded-xl p-3.5 bg-slate-950 border border-emerald-500/35">
+            <div class="text-[11px] font-bold uppercase tracking-wider text-emerald-400">Working (Green)</div>
+            <div id="scCountWorking" class="text-2xl font-extrabold font-mono text-emerald-400 mt-0.5">0</div>
+          </div>
+          <div class="rounded-xl p-3.5 bg-slate-950 border border-rose-500/35">
+            <div class="text-[11px] font-bold uppercase tracking-wider text-rose-400">Failed (Red / Yellow)</div>
+            <div id="scCountFailed" class="text-2xl font-extrabold font-mono text-rose-400 mt-0.5">0</div>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <button type="button" onclick="filterSiteCheckRows('all')" class="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-100 font-bold hover:bg-slate-700">All</button>
+            <button type="button" onclick="filterSiteCheckRows('green')" class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-bold hover:bg-emerald-500">🟢 Working</button>
+            <button type="button" onclick="filterSiteCheckRows('red')" class="px-3 py-1.5 rounded-lg bg-rose-600 text-white font-bold hover:bg-rose-500">🔴 Not Working</button>
+            <button type="button" onclick="filterSiteCheckRows('yellow')" class="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold hover:bg-amber-400">🟡 Connection Issue</button>
+            <button type="button" onclick="retryFailedSiteCheck()" class="px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 font-bold hover:bg-amber-500/30">🔁 Retry Failed</button>
+            <button type="button" onclick="exportSiteCheckCsv()" class="px-3 py-1.5 rounded-lg bg-sky-500/20 border border-sky-500/40 text-sky-300 font-bold hover:bg-sky-500/30">⬇ Export CSV</button>
+            <button type="button" onclick="exportSiteCheckExcel()" class="px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold hover:bg-emerald-500/30">📊 Export Excel (.xls)</button>
+          </div>
+
+          <input type="text" id="scSearchInput" oninput="renderSiteCheckResults()" placeholder="Search domain, HTTP code, or error..." class="w-full sm:w-64 h-9 bg-slate-950 border border-slate-700 rounded-xl px-3 text-xs text-slate-100" />
+        </div>
+
+        <div class="w-full overflow-x-auto max-h-[580px]">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr class="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                <th class="py-2.5 px-3">Domain</th>
+                <th class="py-2.5 px-3">Website Preview</th>
+                <th class="py-2.5 px-3">Status</th>
+                <th class="py-2.5 px-3">HTTP Code</th>
+                <th class="py-2.5 px-3">Response Time</th>
+                <th class="py-2.5 px-3">Exact Error Message</th>
+              </tr>
+            </thead>
+            <tbody id="scResultsBody" class="divide-y divide-slate-800/80"></tbody>
+          </table>
+        </div>
+
+        <!-- Expanded Live Preview Drawer -->
+        <div id="scPreviewDrawer" class="hidden bg-slate-950 border border-sky-500/40 rounded-xl p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div id="scPreviewTitle" class="text-xs font-mono font-bold text-sky-300"></div>
+            <div class="flex items-center gap-2">
+              <a id="scPreviewNewTab" href="#" target="_blank" rel="noopener" class="px-2.5 py-1 rounded-lg bg-sky-500/20 text-sky-300 text-xs font-bold hover:bg-sky-500/30">Open in New Tab ↗</a>
+              <button type="button" onclick="document.getElementById('scPreviewDrawer').classList.add('hidden')" class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold">Close</button>
+            </div>
+          </div>
+          <iframe id="scPreviewFrame" class="w-full h-96 rounded-xl bg-white border border-slate-700"></iframe>
+        </div>
+      </div>
     </section>
   </div>
-
   <!-- Interactive Product Tour Overlay Elements -->
   <div id="occTourBackdrop" class="hidden" onclick="endOccTour()"></div>
   <div id="occTourSpotlight" class="hidden"></div>
   <div id="occTourPopover" class="hidden p-5 space-y-3.5">
     <div class="h-1 -mx-5 -mt-5 mb-2 rounded-t-2xl" style="background: linear-gradient(90deg, #0ea5e9, #eab308, #f97316, #ec4899);"></div>
     <div class="flex items-center justify-between gap-2">
-      <span id="occTourStepBadge" class="font-mono text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-orange-500/15 border border-orange-500/40 text-orange-300">Step 1 of 9</span>
+      <span id="occTourStepBadge" class="font-mono text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-orange-500/15 border border-orange-500/40 text-orange-300">Step 1 of 10</span>
       <button type="button" onclick="endOccTour()" class="text-xs text-slate-400 hover:text-rose-400 font-semibold">✕ Skip Tour</button>
     </div>
     <div>
@@ -2058,21 +2184,22 @@
     // 1. THEME, PER-TAB TOOL COLORS & NAVIGATION
     // =========================================================================
     const TAB_TOOL_THEMES = {
-      dns:     { solid: "linear-gradient(90deg, #f97316, #f59e0b)", softBg: "rgba(249,115,22,0.12)",  border: "rgba(249,115,22,0.38)",  textDark: "#fb923c", textLight: "#c2410c" },
-      csv:     { solid: "linear-gradient(90deg, #f59e0b, #eab308)", softBg: "rgba(245,158,11,0.12)",  border: "rgba(245,158,11,0.38)",  textDark: "#fbbf24", textLight: "#b45309" },
-      ssl:     { solid: "linear-gradient(90deg, #10b981, #14b8a6)", softBg: "rgba(16,185,129,0.12)",  border: "rgba(16,185,129,0.38)",  textDark: "#34d399", textLight: "#047857" },
-      redir:   { solid: "linear-gradient(90deg, #6366f1, #3b82f6)", softBg: "rgba(99,102,241,0.12)",  border: "rgba(99,102,241,0.38)",  textDark: "#818cf8", textLight: "#4338ca" },
-      prov:    { solid: "linear-gradient(90deg, #65a30d, #16a34a)", softBg: "rgba(132,204,22,0.12)",  border: "rgba(132,204,22,0.38)",  textDark: "#a3e635", textLight: "#3f6212" },
-      audit:   { solid: "linear-gradient(90deg, #06b6d4, #0ea5e9)", softBg: "rgba(6,182,212,0.12)",   border: "rgba(6,182,212,0.38)",   textDark: "#22d3ee", textLight: "#0e7490" },
-      dyna:    { solid: "linear-gradient(90deg, #14b8a6, #10b981)", softBg: "rgba(20,184,166,0.12)",  border: "rgba(20,184,166,0.38)",  textDark: "#2dd4bf", textLight: "#0f766e" },
-      s3:      { solid: "linear-gradient(90deg, #0ea5e9, #2563eb)", softBg: "rgba(14,165,233,0.12)",  border: "rgba(14,165,233,0.38)",  textDark: "#38bdf8", textLight: "#0369a1" },
-      pm:      { solid: "linear-gradient(90deg, #f43f5e, #ec4899)", softBg: "rgba(244,63,94,0.12)",   border: "rgba(244,63,94,0.38)",   textDark: "#fb7185", textLight: "#be123c" },
-      ysh:     { solid: "linear-gradient(90deg, #a855f7, #8b5cf6)", softBg: "rgba(168,85,247,0.12)",  border: "rgba(168,85,247,0.38)",  textDark: "#c084fc", textLight: "#7e22ce" },
-      ses:     { solid: "linear-gradient(90deg, #d97706, #ea580c)", softBg: "rgba(217,119,6,0.12)",   border: "rgba(217,119,6,0.38)",   textDark: "#fbbf24", textLight: "#b45309" },
-      jobs:    { solid: "linear-gradient(90deg, #0891b2, #0d9488)", softBg: "rgba(8,145,178,0.12)",   border: "rgba(8,145,178,0.38)",   textDark: "#22d3ee", textLight: "#0e7490" },
-      guide:   { solid: "linear-gradient(90deg, #059669, #0d9488)", softBg: "rgba(16,185,129,0.12)",  border: "rgba(16,185,129,0.38)",  textDark: "#34d399", textLight: "#047857" },
-      convert: { solid: "linear-gradient(90deg, #d946ef, #ec4899)", softBg: "rgba(217,70,239,0.12)",  border: "rgba(217,70,239,0.38)",  textDark: "#e879f9", textLight: "#a21caf" },
-      renew:   { solid: "linear-gradient(90deg, #10b981, #06b6d4)", softBg: "rgba(16,185,129,0.12)",  border: "rgba(16,185,129,0.38)",  textDark: "#34d399", textLight: "#047857" }
+      dns:       { solid: "linear-gradient(90deg, #f97316, #f59e0b)", softBg: "rgba(249,115,22,0.12)",  border: "rgba(249,115,22,0.38)",  textDark: "#fb923c", textLight: "#c2410c" },
+      csv:       { solid: "linear-gradient(90deg, #f59e0b, #eab308)", softBg: "rgba(245,158,11,0.12)",  border: "rgba(245,158,11,0.38)",  textDark: "#fbbf24", textLight: "#b45309" },
+      ssl:       { solid: "linear-gradient(90deg, #10b981, #14b8a6)", softBg: "rgba(16,185,129,0.12)",  border: "rgba(16,185,129,0.38)",  textDark: "#34d399", textLight: "#047857" },
+      redir:     { solid: "linear-gradient(90deg, #6366f1, #3b82f6)", softBg: "rgba(99,102,241,0.12)",  border: "rgba(99,102,241,0.38)",  textDark: "#818cf8", textLight: "#4338ca" },
+      prov:      { solid: "linear-gradient(90deg, #65a30d, #16a34a)", softBg: "rgba(132,204,22,0.12)",  border: "rgba(132,204,22,0.38)",  textDark: "#a3e635", textLight: "#3f6212" },
+      audit:     { solid: "linear-gradient(90deg, #06b6d4, #0ea5e9)", softBg: "rgba(6,182,212,0.12)",   border: "rgba(6,182,212,0.38)",   textDark: "#22d3ee", textLight: "#0e7490" },
+      dyna:      { solid: "linear-gradient(90deg, #14b8a6, #10b981)", softBg: "rgba(20,184,166,0.12)",  border: "rgba(20,184,166,0.38)",  textDark: "#2dd4bf", textLight: "#0f766e" },
+      s3:        { solid: "linear-gradient(90deg, #0ea5e9, #2563eb)", softBg: "rgba(14,165,233,0.12)",  border: "rgba(14,165,233,0.38)",  textDark: "#38bdf8", textLight: "#0369a1" },
+      pm:        { solid: "linear-gradient(90deg, #f43f5e, #ec4899)", softBg: "rgba(244,63,94,0.12)",   border: "rgba(244,63,94,0.38)",   textDark: "#fb7185", textLight: "#be123c" },
+      ysh:       { solid: "linear-gradient(90deg, #a855f7, #8b5cf6)", softBg: "rgba(168,85,247,0.12)",  border: "rgba(168,85,247,0.38)",  textDark: "#c084fc", textLight: "#7e22ce" },
+      ses:       { solid: "linear-gradient(90deg, #d97706, #ea580c)", softBg: "rgba(217,119,6,0.12)",   border: "rgba(217,119,6,0.38)",   textDark: "#fbbf24", textLight: "#b45309" },
+      jobs:      { solid: "linear-gradient(90deg, #0891b2, #0d9488)", softBg: "rgba(8,145,178,0.12)",   border: "rgba(8,145,178,0.38)",   textDark: "#22d3ee", textLight: "#0e7490" },
+      guide:     { solid: "linear-gradient(90deg, #059669, #0d9488)", softBg: "rgba(16,185,129,0.12)",  border: "rgba(16,185,129,0.38)",  textDark: "#34d399", textLight: "#047857" },
+      convert:   { solid: "linear-gradient(90deg, #d946ef, #ec4899)", softBg: "rgba(217,70,239,0.12)",  border: "rgba(217,70,239,0.38)",  textDark: "#e879f9", textLight: "#a21caf" },
+      renew:     { solid: "linear-gradient(90deg, #10b981, #06b6d4)", softBg: "rgba(16,185,129,0.12)",  border: "rgba(16,185,129,0.38)",  textDark: "#34d399", textLight: "#047857" },
+      sitecheck: { solid: "linear-gradient(90deg, #0ea5e9, #10b981)", softBg: "rgba(14,165,233,0.12)",  border: "rgba(14,165,233,0.38)",  textDark: "#38bdf8", textLight: "#0369a1" }
     };
 
     function applyTabButtonColors(activeTabId) {
@@ -2131,6 +2258,7 @@
       applyTabButtonColors(tabId);
 
       if (tabId === "jobs") loadSavedJobs();
+      if (tabId === "renew") alignRenewResultsSlot();
     }
 
     // =========================================================================
@@ -2176,6 +2304,20 @@
       });
     }
 
+    function alignRenewResultsSlot() {
+      const slot = document.getElementById("results-slot-renew");
+      const panel = document.getElementById("panel-renew");
+      if (!slot || !panel) return;
+      if (slot.parentElement !== panel) {
+        panel.appendChild(slot);
+      }
+      slot.style.width = "100%";
+      slot.style.maxWidth = "none";
+      slot.style.margin = "20px 0 32px 0";
+      slot.style.padding = "0";
+      slot.style.boxSizing = "border-box";
+    }
+
     function organizeApiBlocksRightSide() {
       const apiTabs = ["dns", "csv", "ssl", "redir", "prov", "audit", "dyna", "s3", "pm", "ysh", "ses", "renew"];
 
@@ -2206,6 +2348,7 @@
         const children = Array.from(panel.children);
         children.forEach(el => {
           const isCfBar = el.classList.contains("cf-cred-bar");
+          const isFullWidthResultSlot = el.id === "results-slot-s3" || el.id === "results-slot-renew";
           const isServiceBar =
             el.tagName === "DIV" &&
             !el.id.startsWith("results-slot-") &&
@@ -2215,7 +2358,9 @@
              el.querySelector("#yshSavedSelect") ||
              el.querySelector("#sesSavedSelect"));
 
-          if (isCfBar || isServiceBar) {
+          if (isFullWidthResultSlot) {
+            return;
+          } else if (isCfBar || isServiceBar) {
             rightApi.appendChild(el);
           } else {
             leftMain.appendChild(el);
@@ -2229,9 +2374,17 @@
 
         splitWrap.appendChild(leftMain);
         splitWrap.appendChild(rightApi);
-        panel.appendChild(splitWrap);
+
+        const fullWidthSlot = panel.querySelector("#results-slot-s3, #results-slot-renew");
+        if (fullWidthSlot) {
+          panel.insertBefore(splitWrap, fullWidthSlot);
+        } else {
+          panel.appendChild(splitWrap);
+        }
         panel.dataset.apiRightOrganized = "true";
       });
+
+      alignRenewResultsSlot();
     }
 
     function selectCfAccount(val) {
@@ -2405,6 +2558,7 @@
       el.value = cleanDomainList(el.value).join("\n");
       if (id === "renewDomainsInput") syncRenewDomainCount();
       if (id === "s3DomainsInput") syncS3DomainCount();
+      if (id === "scDomainsInput") syncSiteCheckDomainCount();
     }
 
     function updateConvertStats() {
@@ -2453,12 +2607,49 @@
       });
     }
 
+    function getAutoRenewButtonHtml(r) {
+      if (r.auto_renew === true) {
+        return `<button type="button" disabled style="background:#16a34a;color:#ffffff;" class="keep-white inline-flex items-center px-3 py-1 rounded-full text-xs font-bold shadow-sm cursor-default">Enabled</button>`;
+      }
+      if (r.auto_renew === false) {
+        return `<button type="button" disabled style="background:#64748b;color:#ffffff;" class="keep-white inline-flex items-center px-3 py-1 rounded-full text-xs font-bold shadow-sm cursor-default">Disabled</button>`;
+      }
+      return `<button type="button" disabled style="background:#334155;color:#cbd5e1;" class="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold cursor-default">-</button>`;
+    }
+
     function initTabResultCards() {
       STANDARD_RESULT_TABS.forEach(tabId => {
         const slot = getScopedResultsSlot(tabId);
         if (!slot) return;
+        const isRenew = tabId === "renew";
+        const extraFilterButtons = isRenew
+          ? `
+            <button type="button" id="renew-filter-enabled" onclick="filterTabResults('renew', 'enabled')" style="background:#16a34a;color:#ffffff;" class="keep-white px-2.5 py-1 rounded-lg font-bold shadow-sm hover:opacity-90 transition">Enabled (0)</button>
+            <button type="button" id="renew-filter-disabled" onclick="filterTabResults('renew', 'disabled')" style="background:#64748b;color:#ffffff;" class="keep-white px-2.5 py-1 rounded-lg font-bold shadow-sm hover:opacity-90 transition">Disabled (0)</button>
+          `
+          : "";
+        const tableHeaderHtml = isRenew
+          ? `
+            <tr class="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+              <th class="py-2.5 px-3">Domain</th>
+              <th class="py-2.5 px-3">Status</th>
+              <th class="py-2.5 px-3">Auto-Renew</th>
+              <th class="py-2.5 px-3">Expires</th>
+              <th class="py-2.5 px-3">Account</th>
+              <th class="py-2.5 px-3">Details</th>
+            </tr>
+          `
+          : `
+            <tr class="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+              <th class="py-2 px-3">Domain</th>
+              <th class="py-2 px-3">Status</th>
+              <th class="py-2 px-3">Account</th>
+              <th class="py-2 px-3">Details</th>
+            </tr>
+          `;
+
         slot.innerHTML = `
-          <div id="results-card-${tabId}" data-tab-results="${tabId}" class="hidden bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+          <div id="results-card-${tabId}" data-tab-results="${tabId}" class="hidden w-full bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
               <div class="flex items-center gap-3">
                 <h4 class="text-sm font-bold text-slate-100">Live Execution Results</h4>
@@ -2468,19 +2659,15 @@
                 <button type="button" onclick="filterTabResults('${tabId}', 'all')" class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 font-semibold">All</button>
                 <button type="button" onclick="filterTabResults('${tabId}', 'passed')" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 font-semibold">Passed</button>
                 <button type="button" onclick="filterTabResults('${tabId}', 'failed')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-300 font-semibold">Failed</button>
+                ${extraFilterButtons}
                 <button type="button" onclick="retryFailedTab('${tabId}')" class="px-3 py-1 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 font-bold">🔁 Retry Failed</button>
                 <button type="button" onclick="exportTabCsv('${tabId}')" class="px-3 py-1 rounded-lg bg-sky-500/20 border border-sky-500/40 text-sky-300 font-bold">⬇ Export Tab CSV</button>
               </div>
             </div>
-            <div class="overflow-x-auto max-h-96">
+            <div class="w-full overflow-x-auto max-h-[540px]">
               <table class="w-full text-left border-collapse text-xs">
                 <thead>
-                  <tr class="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
-                    <th class="py-2 px-3">Domain</th>
-                    <th class="py-2 px-3">Status</th>
-                    <th class="py-2 px-3">Account</th>
-                    <th class="py-2 px-3">Details</th>
-                  </tr>
+                  ${tableHeaderHtml}
                 </thead>
                 <tbody id="results-tbody-${tabId}" class="divide-y divide-slate-800/80"></tbody>
               </table>
@@ -2496,6 +2683,7 @@
       TAB_RESULTS_STORE[tabId] = { tabId, label, endpoint, results: safeResults, filter: "all" };
 
       hideAllOtherTabResultCards(tabId);
+      if (tabId === "renew") alignRenewResultsSlot();
 
       const slot = getScopedResultsSlot(tabId);
       const card = slot ? slot.querySelector(`#results-card-${tabId}`) : document.getElementById(`results-card-${tabId}`);
@@ -2505,6 +2693,15 @@
       const failed = safeResults.length - passed;
       const sumEl = slot ? slot.querySelector(`#results-summary-${tabId}`) : document.getElementById(`results-summary-${tabId}`);
       if (sumEl) sumEl.textContent = `Total: ${safeResults.length} • Passed: ${passed} • Failed: ${failed}`;
+
+      if (tabId === "renew") {
+        const enCount = safeResults.filter(r => r.auto_renew === true).length;
+        const disCount = safeResults.filter(r => r.auto_renew === false).length;
+        const enBtn = document.getElementById("renew-filter-enabled");
+        const disBtn = document.getElementById("renew-filter-disabled");
+        if (enBtn) enBtn.textContent = `Enabled (${enCount})`;
+        if (disBtn) disBtn.textContent = `Disabled (${disCount})`;
+      }
 
       filterTabResults(tabId, "all");
 
@@ -2519,10 +2716,40 @@
       const store = TAB_RESULTS_STORE[tabId];
       if (!store) return;
       store.filter = mode;
-      const rows = store.results.filter(r => mode === "all" ? true : (mode === "passed" ? Boolean(r.ok) : !Boolean(r.ok)));
+      const rows = store.results.filter(r => {
+        if (mode === "passed") return Boolean(r.ok);
+        if (mode === "failed") return !Boolean(r.ok);
+        if (mode === "enabled") return r.auto_renew === true;
+        if (mode === "disabled") return r.auto_renew === false;
+        return true;
+      });
       const slot = getScopedResultsSlot(tabId);
       const tbody = slot ? slot.querySelector(`#results-tbody-${tabId}`) : document.getElementById(`results-tbody-${tabId}`);
       if (!tbody) return;
+
+      if (tabId === "renew") {
+        if (!rows.length) {
+          tbody.innerHTML = `<tr><td colspan="6" class="py-6 text-center text-slate-500">No rows match current filter.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = rows.map(r => {
+          const dashLink = r.cf_dash_url
+            ? ` <a href="${r.cf_dash_url}" target="_blank" rel="noopener" class="inline-block ml-1.5 px-2 py-0.5 rounded bg-orange-500/20 border border-orange-500/40 text-orange-300 font-bold hover:bg-orange-500/30">Open CF Registrations ↗</a>`
+            : "";
+          return `
+            <tr class="hover:bg-slate-800/40">
+              <td class="py-2.5 px-3 font-mono font-semibold text-slate-100 whitespace-nowrap">${r.domain || ""}</td>
+              <td class="py-2.5 px-3 font-bold whitespace-nowrap ${r.ok ? "text-emerald-400" : "text-rose-400"}">${r.ok ? "PASSED" : "FAILED"}</td>
+              <td class="py-2.5 px-3 whitespace-nowrap">${getAutoRenewButtonHtml(r)}</td>
+              <td class="py-2.5 px-3 font-mono text-slate-300 whitespace-nowrap">${r.expires_at || "-"}</td>
+              <td class="py-2.5 px-3 font-mono text-slate-400">${r.account || "-"}</td>
+              <td class="py-2.5 px-3 text-slate-300">${r.detail || r.result || ""}${dashLink}</td>
+            </tr>
+          `;
+        }).join("");
+        return;
+      }
+
       tbody.innerHTML = rows.map(r => `
         <tr>
           <td class="py-2 px-3 font-mono font-semibold text-slate-100">${r.domain || ""}</td>
@@ -2541,6 +2768,7 @@
       const textarea = document.querySelector(`#panel-${tabId} textarea[name='domains_text']`);
       if (textarea) {
         textarea.value = failedDomains.join("\n");
+        if (tabId === "renew") syncRenewDomainCount();
         const form = document.getElementById(`form-${tabId}`);
         if (form) form.dispatchEvent(new Event("submit"));
       }
@@ -2549,9 +2777,32 @@
     function exportTabCsv(tabId) {
       const store = TAB_RESULTS_STORE[tabId];
       if (!store || !store.results.length) return;
+      const esc = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+
+      if (tabId === "renew") {
+        const lines = ["domain,status,auto_renew,expires_at,account,detail,cf_dash_url"];
+        store.results.forEach(r => {
+          const arLabel = r.auto_renew === true ? "Enabled" : (r.auto_renew === false ? "Disabled" : "-");
+          lines.push([
+            esc(r.domain),
+            esc(r.ok ? "PASSED" : "FAILED"),
+            esc(arLabel),
+            esc(r.expires_at || "-"),
+            esc(r.account),
+            esc(r.detail || r.result || ""),
+            esc(r.cf_dash_url || "")
+          ].join(","));
+        });
+        const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `renew-results-${Date.now()}.csv`;
+        a.click();
+        return;
+      }
+
       const lines = ["domain,status,account,detail"];
       store.results.forEach(r => {
-        const esc = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
         lines.push([esc(r.domain), esc(r.ok ? "PASSED" : "FAILED"), esc(r.account), esc(r.detail || r.result || "")].join(","));
       });
       const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
@@ -2889,8 +3140,227 @@
         if (btn) { btn.disabled = false; btn.textContent = "🔁 Apply Auto-Renew Settings Across Selected Domains"; }
       }
     }
+
     // =========================================================================
-    // 7. COLLAPSIBLE LIGHT PASTEL GUIDE BOOKS FOR TABS 1-12, 14 & 15
+    // 7. TAB 16: BULK WEBSITE STATUS CHECKER
+    // =========================================================================
+    let scResultsList = [];
+    let scFilterMode = "all";
+
+    function syncSiteCheckDomainCount() {
+      const ta = document.getElementById("scDomainsInput");
+      const badge = document.getElementById("scDomainsCount");
+      if (!ta || !badge) return;
+      const items = (ta.value || "").split(/[\r\n,;]+/).map(s => s.trim()).filter(Boolean);
+      const total = items.length;
+      const unique = new Set(items.map(s => s.toLowerCase())).size;
+      badge.textContent = total === 0 ? "0 domains" : (unique !== total ? `${total} domains (${unique} unique)` : `${total} domain${total === 1 ? "" : "s"}`);
+    }
+
+    function importSiteCheckFile(inputEl) {
+      const file = inputEl?.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const lines = String(reader.result || "")
+          .split(/\r?\n/)
+          .map(r => r.split(",")[0].trim())
+          .filter(Boolean);
+        const ta = document.getElementById("scDomainsInput");
+        if (ta) {
+          const existing = ta.value.trim();
+          ta.value = existing ? `${existing}\n${lines.join("\n")}` : lines.join("\n");
+          syncSiteCheckDomainCount();
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    function getSiteStatusBadgeHtml(r) {
+      if (r.status_color === "green") {
+        return `<span style="background:#16a34a;color:#ffffff;" class="keep-white inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold shadow-sm">${r.status_label || "Working"}</span>`;
+      }
+      if (r.status_color === "yellow") {
+        return `<span style="background:#eab308;color:#0f172a;" class="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold shadow-sm">${r.status_label || "Connection Issue"}</span>`;
+      }
+      return `<span style="background:#dc2626;color:#ffffff;" class="keep-white inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold shadow-sm">${r.status_label || "Not Working"}</span>`;
+    }
+
+    function getSitePreviewCellHtml(r, idx) {
+      if (!r.preview_url) {
+        return `<span class="text-[11px] text-slate-500">No preview</span>`;
+      }
+      const safeUrl = String(r.preview_url).replace(/"/g, "&quot;");
+      const frameBox = r.frame_blocked
+        ? `<div class="w-28 h-14 rounded-lg bg-slate-950 border border-slate-700 flex items-center justify-center text-[10px] text-slate-400 px-1.5 text-center">Embed restricted</div>`
+        : `<iframe src="${safeUrl}" sandbox="allow-scripts allow-same-origin" loading="lazy" class="w-28 h-14 rounded-lg bg-white border border-slate-700 pointer-events-none"></iframe>`;
+      return `
+        <div class="flex items-center gap-2">
+          ${frameBox}
+          <button type="button" onclick="openSitePreviewModal(${idx})" class="px-2 py-1 rounded-lg bg-sky-500/20 border border-sky-500/40 text-sky-300 text-[11px] font-bold hover:bg-sky-500/30 whitespace-nowrap">Preview</button>
+        </div>
+      `;
+    }
+
+    function openSitePreviewModal(idx) {
+      const r = scResultsList[idx];
+      if (!r || !r.preview_url) return;
+      const drawer = document.getElementById("scPreviewDrawer");
+      const title = document.getElementById("scPreviewTitle");
+      const frame = document.getElementById("scPreviewFrame");
+      const link = document.getElementById("scPreviewNewTab");
+      if (drawer) drawer.classList.remove("hidden");
+      if (title) title.textContent = `Live Preview: ${r.domain} (${r.preview_url})`;
+      if (frame) frame.src = r.preview_url;
+      if (link) link.href = r.preview_url;
+      drawer?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    function renderSiteCheckResults() {
+      const tbody = document.getElementById("scResultsBody");
+      if (!tbody) return;
+      const q = (document.getElementById("scSearchInput")?.value || "").trim().toLowerCase();
+
+      const filtered = scResultsList.filter(r => {
+        if (scFilterMode !== "all" && r.status_color !== scFilterMode) return false;
+        if (!q) return true;
+        return (
+          String(r.domain || "").toLowerCase().includes(q) ||
+          String(r.http_code || "").toLowerCase().includes(q) ||
+          String(r.error || "").toLowerCase().includes(q) ||
+          String(r.status_label || "").toLowerCase().includes(q)
+        );
+      });
+
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr><td colspan="6" class="py-6 text-center text-slate-500">No matching domains found.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = filtered.map(r => {
+        const realIdx = scResultsList.indexOf(r);
+        const codeText = r.http_code ? String(r.http_code) : "-";
+        const timeText = typeof r.response_ms === "number" ? `${r.response_ms} ms` : "-";
+        const errText = r.error || (r.status_color === "green" ? "—" : "Unknown error");
+        return `
+          <tr class="hover:bg-slate-800/40 align-middle">
+            <td class="py-2.5 px-3 font-mono font-semibold text-slate-100 whitespace-nowrap">${r.domain || ""}</td>
+            <td class="py-2.5 px-3">${getSitePreviewCellHtml(r, realIdx)}</td>
+            <td class="py-2.5 px-3 whitespace-nowrap">${getSiteStatusBadgeHtml(r)}</td>
+            <td class="py-2.5 px-3 font-mono text-slate-200 whitespace-nowrap">${codeText}</td>
+            <td class="py-2.5 px-3 font-mono text-slate-300 whitespace-nowrap">${timeText}</td>
+            <td class="py-2.5 px-3 text-slate-300">${errText}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    function filterSiteCheckRows(mode) {
+      scFilterMode = mode || "all";
+      renderSiteCheckResults();
+    }
+
+    function retryFailedSiteCheck() {
+      const failed = scResultsList.filter(r => r.status_color !== "green").map(r => r.domain).filter(Boolean);
+      if (!failed.length) { alert("No failed domains to retry."); return; }
+      const ta = document.getElementById("scDomainsInput");
+      if (ta) {
+        ta.value = failed.join("\n");
+        syncSiteCheckDomainCount();
+      }
+      runBulkSiteCheck();
+    }
+
+    function exportSiteCheckCsv() {
+      if (!scResultsList.length) return;
+      const esc = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+      const lines = ["domain,status,http_code,response_time_ms,error_message,preview_url"];
+      scResultsList.forEach(r => {
+        lines.push([
+          esc(r.domain),
+          esc(r.status_label || ""),
+          esc(r.http_code || 0),
+          esc(r.response_ms || 0),
+          esc(r.error || ""),
+          esc(r.preview_url || "")
+        ].join(","));
+      });
+      const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `website-status-check-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+    }
+
+    function exportSiteCheckExcel() {
+      if (!scResultsList.length) return;
+      const esc = v => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      const rowsHtml = scResultsList.map(r => `
+        <tr>
+          <td>${esc(r.domain)}</td>
+          <td>${esc(r.status_label || "")}</td>
+          <td>${esc(r.http_code || 0)}</td>
+          <td>${esc(r.response_ms || 0)} ms</td>
+          <td>${esc(r.error || "")}</td>
+          <td>${esc(r.preview_url || "")}</td>
+        </tr>
+      `).join("");
+      const xlsContent = `
+        <html><head><meta charset="UTF-8"></head><body>
+        <table border="1">
+          <thead><tr><th>Domain</th><th>Status</th><th>HTTP Code</th><th>Response Time</th><th>Exact Error Message</th><th>Preview URL</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table></body></html>
+      `;
+      const blob = new Blob([xlsContent], { type: "application/vnd.ms-excel;charset=utf-8;" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `website-status-check-${new Date().toISOString().slice(0, 10)}.xls`;
+      a.click();
+    }
+
+    async function runBulkSiteCheck() {
+      const domainsText = document.getElementById("scDomainsInput")?.value || "";
+      const checkPath = (document.getElementById("scPathInput")?.value || "/").trim();
+      const timeoutSec = Number(document.getElementById("scTimeoutInput")?.value || 10);
+      const followRedirects = (document.getElementById("scRedirectsSelect")?.value || "true") === "true";
+
+      const btn = document.getElementById("btnRunSiteCheck");
+      const origText = btn ? btn.textContent : "";
+      if (btn) { btn.disabled = true; btn.textContent = "🩺 Checking Websites Live..."; }
+
+      try {
+        const resp = await fetch("/api/bulk-site-check", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            domains_text: domainsText,
+            check_path: checkPath,
+            timeout_sec: timeoutSec,
+            follow_redirects: followRedirects
+          })
+        });
+        const data = await resp.json();
+        if (!data.ok) {
+          alert(data.error || "Failed to run website status check.");
+          return;
+        }
+        scResultsList = Array.isArray(data.results) ? data.results : [];
+        document.getElementById("scCountTotal").textContent = String(data.total ?? scResultsList.length);
+        document.getElementById("scCountWorking").textContent = String(data.working ?? 0);
+        document.getElementById("scCountFailed").textContent = String(data.failed ?? 0);
+        document.getElementById("scResultsCard")?.classList.remove("hidden");
+        scFilterMode = "all";
+        renderSiteCheckResults();
+      } catch (err) {
+        alert("Request error: " + err.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = origText; }
+      }
+    }
+
+    // =========================================================================
+    // 8. COLLAPSIBLE LIGHT PASTEL GUIDE BOOKS FOR TABS 1-12, 14 & 15
     // =========================================================================
     (function renderDetailedTabGuides() {
       const LIGHT_STEP_BADGES = [
@@ -3212,28 +3682,28 @@
     }
 
     // =========================================================================
-    // 8. INTERACTIVE PRODUCT TOUR GUIDE CONTROLLER
+    // 9. INTERACTIVE PRODUCT TOUR GUIDE CONTROLLER
     // =========================================================================
     const OCC_TOUR_STEPS = [
       {
         tab: "home",
         selector: "#panel-home h1",
         title: "⚡ Welcome to Operations Control Center",
-        desc: "Your centralized multi-account automation platform for Cloudflare DNS, registrar migrations, auto-renew management, AWS S3 static websites, and email deliverability.",
+        desc: "Your centralized multi-account automation platform for Cloudflare DNS, registrar migrations, auto-renew management, AWS S3 static websites, website status checks, and email deliverability.",
         tip: "💡 Supports Unlimited domains per batch run with parallel workers and live streaming results."
       },
       {
         tab: "home",
         selector: "#home-theme-btn-darkblue",
         title: "🎨 Instant Theme Switcher (Light / Dark / Dark Blue)",
-        desc: "Switch anytime between Light, Dark, and Dark Blue modes. Your chosen theme persists automatically across all 15 workspace tabs.",
+        desc: "Switch anytime between Light, Dark, and Dark Blue modes. Your chosen theme persists automatically across all 16 workspace tabs.",
         tip: "💡 Click 'Take Interactive Tour' anytime from the Home bar or Workspace header to replay this guide."
       },
       {
         tab: "home",
         selector: "#homeWorkspaceGrid",
-        title: "🧩 15 Dedicated Automation Workspaces",
-        desc: "Each color-coded card launches an isolated workspace with sticky right-hand API credentials, a collapsible light-pastel guide, live results, and CSV export.",
+        title: "🧩 16 Dedicated Automation Workspaces",
+        desc: "Each color-coded card launches an isolated workspace with sticky right-hand API credentials, a collapsible light-pastel guide, live results, and CSV/Excel export.",
         tip: "💡 Let's step inside the key modules next to see how tokens, unlimited batches, and safety prompts work."
       },
       {
@@ -3270,6 +3740,13 @@
         title: "🔁 15. Bulk Domain Auto-Renew Management",
         desc: "Enable, disable, or audit domain auto-renewal settings in bulk across Cloudflare Registrar, Dynadot, GoDaddy, and Namecheap in one run.",
         tip: "💡 Use Auto-Detect mode to automatically match each domain against your saved registrar credentials."
+      },
+      {
+        tab: "sitecheck",
+        selector: "#scDomainsInput",
+        title: "🩺 16. Bulk Website Status Checker",
+        desc: "Paste or upload hundreds/thousands of domains to check live HTTP/HTTPS responses, DNS/SSL errors, response times, and live previews with CSV/Excel export.",
+        tip: "💡 Filter results by Working (Green), Not Working (Red), or Connection Issue (Yellow) and retry failed domains in one click."
       },
       {
         tab: "guide",
@@ -3411,7 +3888,7 @@
     });
 
     // =========================================================================
-    // 9. TAB 8: WEBSITE TYPES GUIDE, BATCH DEPLOY, FILTER & DETAILED CSV
+    // 10. TAB 8: WEBSITE TYPES GUIDE, BATCH DEPLOY, FILTER & DETAILED CSV
     // =========================================================================
     const S3_ALL_TYPES_GUIDE = [
       { key: "auto", label: "Auto-Rotate Unique Types (Mixed)", purpose: "Rotates structures and layouts across domains in a batch.", when: "Deploying multiple domains at once where variety is desired." },
@@ -4441,7 +4918,7 @@
     }
 
     // =========================================================================
-    // 10. INITIALIZE APPLICATION ON PAGE LOAD
+    // 11. INITIALIZE APPLICATION ON PAGE LOAD
     // =========================================================================
     setTheme(localStorage.getItem("occ_theme") || "darkblue");
     renderAllCfBars();
@@ -4453,6 +4930,7 @@
     toggleRenewRegistrarFields();
     initS3TypeSelector();
     syncRenewDomainCount();
+    syncSiteCheckDomainCount();
 
     const s3Ta = document.getElementById("s3DomainsInput");
     if (s3Ta) {
@@ -4464,6 +4942,12 @@
     if (renewTa) {
       renewTa.addEventListener("input", syncRenewDomainCount);
       renewTa.addEventListener("change", syncRenewDomainCount);
+    }
+
+    const scTa = document.getElementById("scDomainsInput");
+    if (scTa) {
+      scTa.addEventListener("input", syncSiteCheckDomainCount);
+      scTa.addEventListener("change", syncSiteCheckDomainCount);
     }
 
     switchTab(localStorage.getItem("occ_active_tab") || "home");

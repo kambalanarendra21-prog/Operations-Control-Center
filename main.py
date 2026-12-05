@@ -29,7 +29,7 @@ templates = Jinja2Templates(directory="templates")
 @app.middleware("http")
 async def json_to_form_bridge(request: Request, call_next):
     ctype = (request.headers.get("content-type") or "").lower()
-    json_native_paths = {"/api/bulk-auto-renew", "/api/s3-deploy"}
+    json_native_paths = {"/api/bulk-auto-renew", "/api/s3-deploy", "/api/bulk-site-check"}
     if request.method == "POST" and "application/json" in ctype and request.url.path not in json_native_paths:
         raw_body = await request.body()
         try:
@@ -77,7 +77,7 @@ SESSION_COOKIE_NAME = "occ_session"
 
 ALL_WORKSPACE_TABS = [
     "dns", "csv", "ssl", "redir", "prov", "audit",
-    "dyna", "s3", "pm", "ysh", "ses", "jobs", "guide", "convert"
+    "dyna", "s3", "pm", "ysh", "ses", "jobs", "guide", "convert", "renew", "sitecheck"
 ]
 
 DEFAULT_ADMIN_USER = {
@@ -635,7 +635,9 @@ def _apply_optional_csv_ssl(cf_session: requests.Session, zone_id: str, ssl_raw:
         return f"SSL Note: {err_msg[:45]}"
     except Exception as e:
         return f"SSL Note: {str(e)[:45]}"
-        # ==========================================
+
+
+# ==========================================
 # DASHBOARD UI & UTILITY ENDPOINTS
 # ==========================================
 @app.get("/", response_class=HTMLResponse)
@@ -2751,10 +2753,16 @@ async def get_job_detail(request: Request, job_id: int):
         "label": row["label"],
         "results": json.loads(row["results_json"]),
     }
+
+
+# ==========================================
+# TAB 15: BULK DOMAIN AUTO-RENEW MANAGEMENT
+# ==========================================
 @app.post("/api/bulk-auto-renew")
 async def bulk_auto_renew(request: Request):
     import asyncio
     import json as _json
+    import re as _re
     import ssl
     import urllib.request
     import urllib.parse
@@ -2793,8 +2801,28 @@ async def bulk_auto_renew(request: Request):
                 return resp.status, resp.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode("utf-8", errors="replace")
+        except urllib.error.URLError as e:
+            reason = getattr(e, "reason", e)
+            return 0, f"URLError: {reason}"
         except Exception as e:
             return 0, f"{type(e).__name__}: {e}"
+
+    def _extract_cf_error(raw_txt: str, fallback_code: int) -> str:
+        try:
+            obj = _json.loads(raw_txt)
+            if isinstance(obj.get("result"), dict) and obj["result"].get("message"):
+                return str(obj["result"]["message"])
+            if obj.get("errors"):
+                msg = (obj["errors"][0] or {}).get("message")
+                if msg:
+                    return str(msg)
+        except Exception:
+            pass
+        return f"HTTP {fallback_code}"
+
+    def _extract_exp_from_text(txt_val: str) -> str:
+        m = _re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", txt_val or "")
+        return m.group(1) if m else "-"
 
     try:
         data = await request.json()
@@ -2819,14 +2847,17 @@ async def bulk_auto_renew(request: Request):
             return JSONResponse({"ok": False, "error": "No valid domains provided."}, status_code=400)
 
         registrar = (data.get("registrar") or "auto").strip().lower()
-        action = (data.get("action") or "enable").strip().lower()  # enable | disable | status
+        action = (data.get("action") or "enable").strip().lower()
         cf_tokens = [t.strip() for t in data.get("cf_tokens", []) if t and t.strip()]
-        dynadot_key = (data.get("dynadot_key") or "").strip()
+        dynadot_key = (data.get("dynadot_key") or "").strip() or DEFAULT_DYNADOT_KEY
         namecheap_user = (data.get("namecheap_user") or "").strip()
         namecheap_key = (data.get("namecheap_key") or "").strip()
         namecheap_ip = (data.get("namecheap_ip") or "").strip()
         godaddy_key = (data.get("godaddy_key") or "").strip()
         godaddy_secret = (data.get("godaddy_secret") or "").strip()
+
+        if not cf_tokens and DEFAULT_TOKEN:
+            cf_tokens = [DEFAULT_TOKEN]
 
         target_renew = action == "enable"
         sem = asyncio.Semaphore(10)
@@ -2855,164 +2886,214 @@ async def bulk_auto_renew(request: Request):
                 else:
                     cf_token_errors.append(f"HTTP {st}")
 
+        async def _resolve_zone_account(domain: str):
+            for token in cf_tokens:
+                hdrs = _cf_headers(token)
+                zst, ztxt = await asyncio.to_thread(
+                    _http_call,
+                    "GET",
+                    f"https://api.cloudflare.com/client/v4/zones?name={urllib.parse.quote(domain)}",
+                    hdrs,
+                )
+                if zst == 200:
+                    zres = _json.loads(ztxt).get("result") or []
+                    if zres and (zres[0].get("account") or {}).get("id"):
+                        acct_obj = zres[0]["account"]
+                        return hdrs, acct_obj["id"], acct_obj.get("name") or acct_obj["id"][:8]
+            return None
+
+        async def _check_or_update_cf_domain(domain: str, hdrs: dict, acct_id: str, acct_name: str):
+            cf_dash_url = f"https://dash.cloudflare.com/{acct_id}/domains/registrations"
+            dom_url = f"https://api.cloudflare.com/client/v4/accounts/{acct_id}/registrar/domains/{domain}"
+            st, txt = await asyncio.to_thread(_http_call, "GET", dom_url, hdrs)
+            if st == 200:
+                parsed = _json.loads(txt)
+                if parsed.get("success"):
+                    info = parsed.get("result") or {}
+                    cur_renew = bool(info.get("auto_renew"))
+                    exp = (info.get("expires_at") or "")[:10] or "-"
+                    if action == "status":
+                        return "done", {
+                            "domain": domain,
+                            "ok": True,
+                            "account": acct_name,
+                            "account_id": acct_id,
+                            "cf_dash_url": cf_dash_url,
+                            "auto_renew": cur_renew,
+                            "expires_at": exp,
+                            "detail": f"[Cloudflare Registrar] Auto-Renew: {'ENABLED' if cur_renew else 'DISABLED'}",
+                        }
+                    if cur_renew == target_renew:
+                        return "done", {
+                            "domain": domain,
+                            "ok": True,
+                            "account": acct_name,
+                            "account_id": acct_id,
+                            "cf_dash_url": cf_dash_url,
+                            "auto_renew": cur_renew,
+                            "expires_at": exp,
+                            "detail": f"[Cloudflare Registrar] Already {'ENABLED' if target_renew else 'DISABLED'}",
+                        }
+                    pst, ptxt = await asyncio.to_thread(
+                        _http_call,
+                        "PUT",
+                        dom_url,
+                        hdrs,
+                        {"auto_renew": target_renew},
+                    )
+                    if pst == 200 and _json.loads(ptxt).get("success"):
+                        return "done", {
+                            "domain": domain,
+                            "ok": True,
+                            "account": acct_name,
+                            "account_id": acct_id,
+                            "cf_dash_url": cf_dash_url,
+                            "auto_renew": target_renew,
+                            "expires_at": exp,
+                            "detail": f"[Cloudflare Registrar] Auto-Renew set to {'ENABLED' if target_renew else 'DISABLED'}",
+                        }
+                    err_msg = _extract_cf_error(ptxt, pst)
+                    return "blocked", {
+                        "domain": domain,
+                        "ok": False,
+                        "account": acct_name,
+                        "account_id": acct_id,
+                        "cf_dash_url": cf_dash_url,
+                        "auto_renew": cur_renew,
+                        "expires_at": exp,
+                        "detail": f"[Cloudflare Registrar] {err_msg} — Toggle in CF Dashboard",
+                    }
+            cf_msg = _extract_cf_error(txt, st)
+            if "doesn't belong" in cf_msg.lower() or st == 404:
+                return "not_in_acct", f"CF ({acct_name}): Not in CF Registrar"
+            return "blocked", {
+                "domain": domain,
+                "ok": False,
+                "account": acct_name,
+                "account_id": acct_id,
+                "cf_dash_url": cf_dash_url,
+                "auto_renew": None,
+                "expires_at": "-",
+                "detail": f"[Cloudflare Registrar] {cf_msg} — Toggle in CF Dashboard",
+            }
+
         async def process_domain(domain: str):
             async with sem:
                 notes = []
+                matched_acct_name = "Not Found"
+                matched_acct_id = ""
+                matched_dash_url = ""
+                cf_blocked_result = None
 
-                # 1. CLOUDFLARE REGISTRAR (supports API Token & email:GlobalAPIKey + /zones fallback)
+                # 1. CLOUDFLARE REGISTRAR
                 if registrar in ("cloudflare", "auto"):
                     if not cf_tokens:
                         notes.append("No CF token saved")
                     else:
-                        candidate_accts = list(cf_accounts_cache)
-                        if not candidate_accts:
-                            for token in cf_tokens:
-                                hdrs = _cf_headers(token)
-                                zst, ztxt = await asyncio.to_thread(
-                                    _http_call,
-                                    "GET",
-                                    f"https://api.cloudflare.com/client/v4/zones?name={urllib.parse.quote(domain)}",
-                                    hdrs,
-                                )
-                                if zst == 200:
-                                    zres = _json.loads(ztxt).get("result") or []
-                                    if zres and (zres[0].get("account") or {}).get("id"):
-                                        acct_obj = zres[0]["account"]
-                                        candidate_accts.append(
-                                            (
-                                                hdrs,
-                                                acct_obj["id"],
-                                                acct_obj.get("name") or acct_obj["id"][:8],
-                                            )
-                                        )
-
-                        if not candidate_accts:
-                            notes.append(
-                                f"CF auth failed ({', '.join(cf_token_errors) or 'use API Token or email:GlobalAPIKey'})"
-                            )
-                        else:
-                            for hdrs, acct_id, acct_name in candidate_accts:
-                                dom_url = f"https://api.cloudflare.com/client/v4/accounts/{acct_id}/registrar/domains/{domain}"
-                                st, txt = await asyncio.to_thread(_http_call, "GET", dom_url, hdrs)
-                                if st == 200:
-                                    parsed = _json.loads(txt)
-                                    if parsed.get("success"):
-                                        info = parsed.get("result") or {}
-                                        cur_renew = bool(info.get("auto_renew"))
-                                        exp = (info.get("expires_at") or "")[:10]
-                                        if action == "status":
-                                            return {
-                                                "domain": domain,
-                                                "ok": True,
-                                                "account": acct_name,
-                                                "detail": f"[Cloudflare Registrar] Auto-Renew: {'ENABLED' if cur_renew else 'DISABLED'} | Expires: {exp or 'N/A'}",
-                                            }
-                                        pst, ptxt = await asyncio.to_thread(
-                                            _http_call,
-                                            "PUT",
-                                            dom_url,
-                                            hdrs,
-                                            {"auto_renew": target_renew},
-                                        )
-                                        if pst == 200 and _json.loads(ptxt).get("success"):
-                                            return {
-                                                "domain": domain,
-                                                "ok": True,
-                                                "account": acct_name,
-                                                "detail": f"[Cloudflare Registrar] Auto-Renew set to {'ENABLED' if target_renew else 'DISABLED'} | Expires: {exp or 'N/A'}",
-                                            }
-                                        err_msg = ptxt[:120]
-                                        try:
-                                            err_msg = (_json.loads(ptxt).get("errors") or [{}])[0].get(
-                                                "message", err_msg
-                                            )
-                                        except Exception:
-                                            pass
-                                        return {
-                                            "domain": domain,
-                                            "ok": False,
-                                            "account": acct_name,
-                                            "detail": f"[Cloudflare Registrar] {err_msg}",
-                                        }
-                                elif st in (401, 403):
-                                    notes.append(
-                                        f"CF ({acct_name}): HTTP {st} (add Account -> Registrar Domains:Edit permission)"
-                                    )
-                                elif st == 404:
-                                    notes.append(
-                                        f"CF ({acct_name}): DNS zone exists, but domain is NOT registered at Cloudflare Registrar"
-                                    )
-                                else:
-                                    notes.append(f"CF ({acct_name}): HTTP {st}")
-
-                # 2. DYNADOT API v3 (serialized via dyna_lock to respect Dynadot API v3 concurrency rules)
-                if registrar in ("dynadot", "auto"):
-                    if not dynadot_key:
-                        notes.append("No Dynadot API key entered/saved")
-                    else:
-                        async with dyna_lock:
-                            q_info = urllib.parse.urlencode(
-                                {"key": dynadot_key, "command": "domain_info", "domain": domain}
-                            )
-                            st, txt = await asyncio.to_thread(
-                                _http_call, "GET", f"https://api.dynadot.com/api3.json?{q_info}"
-                            )
-                            if st == 200:
-                                try:
-                                    resp_block = _json.loads(txt).get("DomainInfoResponse") or {}
-                                    if str(resp_block.get("ResponseCode")) == "0":
-                                        d_info = resp_block.get("DomainInfo") or {}
-                                        renew_opt = str(d_info.get("RenewOption") or "").lower()
-                                        is_enabled = renew_opt in ("auto", "autorenew", "1", "true", "yes")
-                                        if action == "status":
-                                            await asyncio.sleep(0.35)
-                                            return {
-                                                "domain": domain,
-                                                "ok": True,
-                                                "account": "Dynadot",
-                                                "detail": f"[Dynadot] Auto-Renew: {'ENABLED' if is_enabled else 'DISABLED'} ({d_info.get('RenewOption') or 'N/A'})",
-                                            }
-                                        q_set = urllib.parse.urlencode(
-                                            {
-                                                "key": dynadot_key,
-                                                "command": "set_renew_option",
-                                                "domain": domain,
-                                                "renew_option": "auto" if target_renew else "donot",
-                                            }
-                                        )
-                                        sst, stxt = await asyncio.to_thread(
-                                            _http_call,
-                                            "GET",
-                                            f"https://api.dynadot.com/api3.json?{q_set}",
-                                        )
-                                        await asyncio.sleep(0.35)
-                                        set_json = (
-                                            (_json.loads(stxt).get("SetRenewOptionResponse") or {})
-                                            if sst == 200
-                                            else {}
-                                        )
-                                        if str(set_json.get("ResponseCode")) == "0":
-                                            return {
-                                                "domain": domain,
-                                                "ok": True,
-                                                "account": "Dynadot",
-                                                "detail": f"[Dynadot] Auto-Renew set to {'ENABLED (auto)' if target_renew else 'DISABLED (donot)'}",
-                                            }
-                                        return {
-                                            "domain": domain,
-                                            "ok": False,
-                                            "account": "Dynadot",
-                                            "detail": f"[Dynadot] {set_json.get('Error') or stxt[:140]}",
-                                        }
-                                    else:
-                                        notes.append(
-                                            f"Dynadot: {resp_block.get('Error') or 'Domain not found'}"
-                                        )
-                                except Exception as exc:
-                                    notes.append(f"Dynadot parse error: {exc}")
+                        zone_match = await _resolve_zone_account(domain)
+                        if zone_match:
+                            hdrs, acct_id, acct_name = zone_match
+                            matched_acct_name = acct_name
+                            matched_acct_id = acct_id
+                            matched_dash_url = f"https://dash.cloudflare.com/{acct_id}/domains/registrations"
+                            status_tag, res_obj = await _check_or_update_cf_domain(domain, hdrs, acct_id, acct_name)
+                            if status_tag == "done":
+                                return res_obj
+                            if status_tag == "blocked":
+                                if registrar == "cloudflare":
+                                    return res_obj
+                                cf_blocked_result = res_obj
                             else:
-                                notes.append(f"Dynadot HTTP {st} ({txt[:120]})")
-                            await asyncio.sleep(0.35)
+                                notes.append(res_obj)
+                        elif cf_accounts_cache:
+                            checked = 0
+                            for hdrs, acct_id, acct_name in cf_accounts_cache:
+                                checked += 1
+                                status_tag, res_obj = await _check_or_update_cf_domain(domain, hdrs, acct_id, acct_name)
+                                if status_tag == "done":
+                                    return res_obj
+                                if status_tag == "blocked":
+                                    if registrar == "cloudflare":
+                                        return res_obj
+                                    cf_blocked_result = res_obj
+                                    break
+                            if not cf_blocked_result:
+                                notes.append(f"Not registered across {checked} CF account(s)")
+                        else:
+                            notes.append(f"CF auth failed ({', '.join(cf_token_errors) or 'check CF token'})")
+
+                # 2. DYNADOT API v3
+                if registrar in ("dynadot", "auto") and dynadot_key:
+                    async with dyna_lock:
+                        q_info = urllib.parse.urlencode(
+                            {"key": dynadot_key, "command": "domain_info", "domain": domain}
+                        )
+                        st, txt = await asyncio.to_thread(
+                            _http_call, "GET", f"https://api.dynadot.com/api3.json?{q_info}"
+                        )
+                        if st == 200:
+                            try:
+                                resp_block = _json.loads(txt).get("DomainInfoResponse") or {}
+                                if str(resp_block.get("ResponseCode")) == "0":
+                                    d_info = resp_block.get("DomainInfo") or {}
+                                    renew_opt = str(d_info.get("RenewOption") or "").lower()
+                                    is_enabled = renew_opt in ("auto", "autorenew", "1", "true", "yes")
+                                    exp_dyna = str(d_info.get("Expiration") or d_info.get("ExpireDate") or "")[:10] or "-"
+                                    if action == "status":
+                                        await asyncio.sleep(0.35)
+                                        return {
+                                            "domain": domain,
+                                            "ok": True,
+                                            "account": "Dynadot",
+                                            "auto_renew": is_enabled,
+                                            "expires_at": exp_dyna,
+                                            "detail": f"[Dynadot] Auto-Renew: {'ENABLED' if is_enabled else 'DISABLED'} ({d_info.get('RenewOption') or 'N/A'})",
+                                        }
+                                    q_set = urllib.parse.urlencode(
+                                        {
+                                            "key": dynadot_key,
+                                            "command": "set_renew_option",
+                                            "domain": domain,
+                                            "renew_option": "auto" if target_renew else "donot",
+                                        }
+                                    )
+                                    sst, stxt = await asyncio.to_thread(
+                                        _http_call,
+                                        "GET",
+                                        f"https://api.dynadot.com/api3.json?{q_set}",
+                                    )
+                                    await asyncio.sleep(0.35)
+                                    set_json = (
+                                        (_json.loads(stxt).get("SetRenewOptionResponse") or {})
+                                        if sst == 200
+                                        else {}
+                                    )
+                                    if str(set_json.get("ResponseCode")) == "0":
+                                        return {
+                                            "domain": domain,
+                                            "ok": True,
+                                            "account": "Dynadot",
+                                            "auto_renew": target_renew,
+                                            "expires_at": exp_dyna,
+                                            "detail": f"[Dynadot] Auto-Renew set to {'ENABLED (auto)' if target_renew else 'DISABLED (donot)'}",
+                                        }
+                                    return {
+                                        "domain": domain,
+                                        "ok": False,
+                                        "account": "Dynadot",
+                                        "auto_renew": is_enabled,
+                                        "expires_at": exp_dyna,
+                                        "detail": f"[Dynadot] {set_json.get('Error') or stxt[:160]}",
+                                    }
+                                else:
+                                    notes.append(f"Dynadot: {resp_block.get('Error') or 'Domain not found'}")
+                            except Exception as exc:
+                                notes.append(f"Dynadot parse error: {exc}")
+                        elif st == 0:
+                            notes.append(f"Dynadot Network Error ({txt[:160]})")
+                        else:
+                            notes.append(f"Dynadot HTTP {st} ({txt[:140]})")
+                        await asyncio.sleep(0.35)
 
                 # 3. GODADDY DOMAINS API
                 if registrar in ("godaddy", "auto") and godaddy_key and godaddy_secret:
@@ -3025,13 +3106,15 @@ async def bulk_auto_renew(request: Request):
                     if st == 200:
                         gd_data = _json.loads(txt)
                         cur_gd = bool(gd_data.get("renewAuto"))
-                        exp_gd = (gd_data.get("expires") or "")[:10]
+                        exp_gd = (gd_data.get("expires") or "")[:10] or "-"
                         if action == "status":
                             return {
                                 "domain": domain,
                                 "ok": True,
                                 "account": "GoDaddy",
-                                "detail": f"[GoDaddy] Auto-Renew: {'ENABLED' if cur_gd else 'DISABLED'} | Expires: {exp_gd or 'N/A'}",
+                                "auto_renew": cur_gd,
+                                "expires_at": exp_gd,
+                                "detail": f"[GoDaddy] Auto-Renew: {'ENABLED' if cur_gd else 'DISABLED'}",
                             }
                         pst, ptxt = await asyncio.to_thread(
                             _http_call, "PATCH", gd_url, gd_hdrs, {"renewAuto": target_renew}
@@ -3041,12 +3124,16 @@ async def bulk_auto_renew(request: Request):
                                 "domain": domain,
                                 "ok": True,
                                 "account": "GoDaddy",
-                                "detail": f"[GoDaddy] Auto-Renew set to {'ENABLED' if target_renew else 'DISABLED'} | Expires: {exp_gd or 'N/A'}",
+                                "auto_renew": target_renew,
+                                "expires_at": exp_gd,
+                                "detail": f"[GoDaddy] Auto-Renew set to {'ENABLED' if target_renew else 'DISABLED'}",
                             }
                         return {
                             "domain": domain,
                             "ok": False,
                             "account": "GoDaddy",
+                            "auto_renew": cur_gd,
+                            "expires_at": exp_gd,
                             "detail": f"[GoDaddy] HTTP {pst}: {ptxt[:140]}",
                         }
                     else:
@@ -3069,11 +3156,14 @@ async def bulk_auto_renew(request: Request):
                     )
                     if st == 200 and 'Status="OK"' in txt:
                         is_auto = 'AutoRenew="true"' in txt or 'AutoRenew="True"' in txt
+                        exp_nc = _extract_exp_from_text(txt)
                         if action == "status":
                             return {
                                 "domain": domain,
                                 "ok": True,
                                 "account": namecheap_user,
+                                "auto_renew": is_auto,
+                                "expires_at": exp_nc,
                                 "detail": f"[Namecheap] Auto-Renew: {'ENABLED' if is_auto else 'DISABLED'}",
                             }
                         q_nc_set = urllib.parse.urlencode(
@@ -3095,24 +3185,37 @@ async def bulk_auto_renew(request: Request):
                                 "domain": domain,
                                 "ok": True,
                                 "account": namecheap_user,
+                                "auto_renew": target_renew,
+                                "expires_at": exp_nc,
                                 "detail": f"[Namecheap] Auto-Renew set to {'ENABLED' if target_renew else 'DISABLED'}",
                             }
                         return {
                             "domain": domain,
                             "ok": False,
                             "account": namecheap_user,
+                            "auto_renew": is_auto,
+                            "expires_at": exp_nc,
                             "detail": f"[Namecheap] {stxt[:160]}",
                         }
                     else:
                         notes.append(f"Namecheap HTTP {st}")
 
+                if cf_blocked_result:
+                    return cf_blocked_result
+
                 dedup_notes = list(dict.fromkeys(notes))
-                return {
+                res_payload = {
                     "domain": domain,
                     "ok": False,
-                    "account": "Not Found",
+                    "account": matched_acct_name,
+                    "auto_renew": None,
+                    "expires_at": "-",
                     "detail": " | ".join(dedup_notes) if dedup_notes else "Domain not found in selected registrar(s).",
                 }
+                if matched_acct_id:
+                    res_payload["account_id"] = matched_acct_id
+                    res_payload["cf_dash_url"] = matched_dash_url
+                return res_payload
 
         results = await asyncio.gather(*(process_domain(d) for d in domains))
         ok_count = sum(1 for r in results if r["ok"])
@@ -3126,7 +3229,285 @@ async def bulk_auto_renew(request: Request):
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"Server error in bulk_auto_renew: {exc}"}, status_code=500)
 
-COUNTRY_ADDRESS_POOL = {
+
+# ==========================================
+# TAB 16: BULK WEBSITE STATUS CHECKER
+# ==========================================
+@app.post("/api/bulk-site-check")
+async def bulk_site_check(request: Request):
+    import asyncio
+    import socket
+    import ssl
+    import time as _time
+    import urllib.request
+    import urllib.error
+
+    try:
+        data = await request.json()
+    except Exception:
+        form_data = await request.form()
+        data = dict(form_data)
+
+    raw_text = data.get("domains_text", "") or ""
+    seen = set()
+    domains = []
+    for line in str(raw_text).replace(",", "\n").splitlines():
+        d = (
+            line.strip()
+            .lower()
+            .removeprefix("https://")
+            .removeprefix("http://")
+            .split("/")[0]
+            .split(":")[0]
+            .rstrip(".")
+        )
+        if d and "." in d and d not in seen:
+            seen.add(d)
+            domains.append(d)
+
+    if not domains:
+        return JSONResponse({"ok": False, "error": "No valid domains provided."}, status_code=400)
+
+    req_timeout = max(3, min(int(data.get("timeout_sec") or 10), 30))
+    follow_redirects = str(data.get("follow_redirects", "true")).lower() != "false"
+    check_path = (data.get("check_path") or "/").strip()
+    if not check_path.startswith("/"):
+        check_path = "/" + check_path
+
+    sem = asyncio.Semaphore(15)
+
+    class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    def _probe_single_url(url: str, ssl_ctx: ssl.SSLContext):
+        t0 = _time.perf_counter()
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        }
+        opener = (
+            urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl_ctx))
+            if follow_redirects
+            else urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl_ctx), _NoRedirectHandler())
+        )
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        try:
+            with opener.open(req, timeout=req_timeout) as resp:
+                ms = int((_time.perf_counter() - t0) * 1000)
+                code = int(getattr(resp, "status", 200) or 200)
+                final_url = resp.geturl() or url
+                hdr_lower = {k.lower(): v.lower() for k, v in (resp.headers.items() if resp.headers else [])}
+                x_frame = hdr_lower.get("x-frame-options", "")
+                csp = hdr_lower.get("content-security-policy", "")
+                frame_blocked = ("deny" in x_frame) or ("sameorigin" in x_frame) or ("frame-ancestors 'none'" in csp) or ("frame-ancestors 'self'" in csp)
+                return {
+                    "ok": True,
+                    "http_code": code,
+                    "response_ms": ms,
+                    "final_url": final_url,
+                    "frame_blocked": frame_blocked,
+                    "error": "",
+                    "category": "working" if 200 <= code < 400 else "not_working",
+                }
+        except urllib.error.HTTPError as he:
+            ms = int((_time.perf_counter() - t0) * 1000)
+            code = int(he.code or 0)
+            reason = str(he.reason or f"HTTP {code}")
+            return {
+                "ok": False,
+                "http_code": code,
+                "response_ms": ms,
+                "final_url": url,
+                "frame_blocked": True,
+                "error": f"HTTP {code}: {reason}",
+                "category": "not_working",
+            }
+        except ssl.SSLError as se:
+            ms = int((_time.perf_counter() - t0) * 1000)
+            return {
+                "ok": False,
+                "http_code": 0,
+                "response_ms": ms,
+                "final_url": url,
+                "frame_blocked": True,
+                "error": f"SSL Error: {str(se.reason or se)[:120]}",
+                "category": "connection_issue",
+            }
+        except urllib.error.URLError as ue:
+            ms = int((_time.perf_counter() - t0) * 1000)
+            reason = ue.reason
+            if isinstance(reason, ssl.SSLError):
+                return {
+                    "ok": False,
+                    "http_code": 0,
+                    "response_ms": ms,
+                    "final_url": url,
+                    "frame_blocked": True,
+                    "error": f"SSL Error: {str(reason.reason or reason)[:120]}",
+                    "category": "connection_issue",
+                }
+            if isinstance(reason, socket.gaierror):
+                return {
+                    "ok": False,
+                    "http_code": 0,
+                    "response_ms": ms,
+                    "final_url": url,
+                    "frame_blocked": True,
+                    "error": f"DNS Error: {str(reason)[:120]}",
+                    "category": "connection_issue",
+                }
+            if isinstance(reason, TimeoutError) or "timed out" in str(reason).lower():
+                return {
+                    "ok": False,
+                    "http_code": 0,
+                    "response_ms": ms,
+                    "final_url": url,
+                    "frame_blocked": True,
+                    "error": f"Timeout ({req_timeout}s): {str(reason)[:100]}",
+                    "category": "connection_issue",
+                }
+            return {
+                "ok": False,
+                "http_code": 0,
+                "response_ms": ms,
+                "final_url": url,
+                "frame_blocked": True,
+                "error": f"Connection Error: {str(reason)[:120]}",
+                "category": "connection_issue",
+            }
+        except TimeoutError:
+            ms = int((_time.perf_counter() - t0) * 1000)
+            return {
+                "ok": False,
+                "http_code": 0,
+                "response_ms": ms,
+                "final_url": url,
+                "frame_blocked": True,
+                "error": f"Timeout after {req_timeout}s",
+                "category": "connection_issue",
+            }
+        except Exception as exc:
+            ms = int((_time.perf_counter() - t0) * 1000)
+            msg = str(exc).strip() or type(exc).__name__
+            low = msg.lower()
+            if "getaddrinfo" in low or "name or service not known" in low or "dns" in low:
+                err_fmt = f"DNS Error: {msg[:120]}"
+                cat = "connection_issue"
+            elif "ssl" in low or "certificate" in low:
+                err_fmt = f"SSL Error: {msg[:120]}"
+                cat = "connection_issue"
+            elif "timed out" in low or "timeout" in low:
+                err_fmt = f"Timeout: {msg[:120]}"
+                cat = "connection_issue"
+            else:
+                err_fmt = f"Error: {msg[:120]}"
+                cat = "connection_issue"
+            return {
+                "ok": False,
+                "http_code": 0,
+                "response_ms": ms,
+                "final_url": url,
+                "frame_blocked": True,
+                "error": err_fmt,
+                "category": cat,
+            }
+
+    def _check_domain_sync(domain: str) -> dict:
+        try:
+            socket.gethostbyname(domain)
+        except socket.gaierror as ge:
+            return {
+                "domain": domain,
+                "ok": False,
+                "status_label": "Connection Issue",
+                "status_color": "yellow",
+                "http_code": 0,
+                "response_ms": 0,
+                "error": f"DNS Error: {str(ge)[:120]}",
+                "preview_url": "",
+                "frame_blocked": True,
+            }
+        except Exception:
+            pass
+
+        strict_ctx = ssl.create_default_context()
+        https_res = _probe_single_url(f"https://{domain}{check_path}", strict_ctx)
+        if https_res["category"] == "working":
+            return {
+                "domain": domain,
+                "ok": True,
+                "status_label": "Working",
+                "status_color": "green",
+                "http_code": https_res["http_code"],
+                "response_ms": https_res["response_ms"],
+                "error": "",
+                "preview_url": https_res["final_url"],
+                "frame_blocked": https_res["frame_blocked"],
+            }
+
+        http_res = _probe_single_url(f"http://{domain}{check_path}", strict_ctx)
+        if http_res["category"] == "working":
+            return {
+                "domain": domain,
+                "ok": True,
+                "status_label": "Working (HTTP Only)",
+                "status_color": "green",
+                "http_code": http_res["http_code"],
+                "response_ms": http_res["response_ms"],
+                "error": https_res["error"] if https_res["error"] else "HTTPS unavailable, HTTP active",
+                "preview_url": http_res["final_url"],
+                "frame_blocked": http_res["frame_blocked"],
+            }
+
+        best = https_res if https_res["http_code"] >= 400 else (http_res if http_res["http_code"] >= 400 else https_res)
+        if best["category"] == "not_working":
+            return {
+                "domain": domain,
+                "ok": False,
+                "status_label": "Not Working",
+                "status_color": "red",
+                "http_code": best["http_code"],
+                "response_ms": best["response_ms"],
+                "error": best["error"],
+                "preview_url": best["final_url"] if best["http_code"] in (404, 403, 500, 502, 503) else "",
+                "frame_blocked": best["frame_blocked"],
+            }
+
+        return {
+            "domain": domain,
+            "ok": False,
+            "status_label": "Connection Issue",
+            "status_color": "yellow",
+            "http_code": best["http_code"],
+            "response_ms": best["response_ms"],
+            "error": best["error"],
+            "preview_url": "",
+            "frame_blocked": True,
+        }
+
+    async def _run_with_sem(dom: str) -> dict:
+        async with sem:
+            return await asyncio.to_thread(_check_domain_sync, dom)
+
+    try:
+        results = await asyncio.gather(*(_run_with_sem(d) for d in domains))
+        working_cnt = sum(1 for r in results if r["status_color"] == "green")
+        not_working_cnt = sum(1 for r in results if r["status_color"] == "red")
+        conn_issue_cnt = sum(1 for r in results if r["status_color"] == "yellow")
+        failed_cnt = not_working_cnt + conn_issue_cnt
+        return {
+            "ok": True,
+            "total": len(results),
+            "working": working_cnt,
+            "failed": failed_cnt,
+            "not_working": not_working_cnt,
+            "connection_issue": conn_issue_cnt,
+            "results": results,
+        }
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"Server error in bulk_site_check: {exc}"}, status_code=500)
+        COUNTRY_ADDRESS_POOL = {
     "india": [
         "Smartworks, Building No. 3A & 3B, Raheja Mindspace, HUDA Techno Enclave, HITEC City, Hyderabad, Telangana 500081",
         "Awfis Madhapur, Survey No. 64, HITEC City Main Road, Madhapur, Hyderabad, Telangana 500081",
