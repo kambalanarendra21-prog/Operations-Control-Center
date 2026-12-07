@@ -6,10 +6,12 @@ import html
 import json
 import re
 import time
+import zipfile
 import hashlib
 import secrets
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+import gzip
 from typing import Optional, Tuple
 from urllib.parse import urlencode, urlparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -30,7 +32,12 @@ templates = Jinja2Templates(directory="templates")
 async def json_to_form_bridge(request: Request, call_next):
     ctype = (request.headers.get("content-type") or "").lower()
     json_native_paths = {"/api/bulk-auto-renew", "/api/s3-deploy", "/api/bulk-site-check"}
-    if request.method == "POST" and "application/json" in ctype and request.url.path not in json_native_paths:
+    if (
+        request.method == "POST"
+        and "application/json" in ctype
+        and request.url.path not in json_native_paths
+        and not request.url.path.startswith("/api/ses-reports/")
+    ):
         raw_body = await request.body()
         try:
             payload = json.loads(raw_body.decode("utf-8") or "{}")
@@ -77,7 +84,8 @@ SESSION_COOKIE_NAME = "occ_session"
 
 ALL_WORKSPACE_TABS = [
     "dns", "csv", "ssl", "redir", "prov", "audit",
-    "dyna", "s3", "pm", "ysh", "ses", "jobs", "guide", "convert", "renew", "sitecheck"
+    "dyna", "s3", "pm", "ysh", "ses", "jobs", "guide", "convert",
+    "renew", "sitecheck", "sesreports",
 ]
 
 DEFAULT_ADMIN_USER = {
@@ -196,6 +204,167 @@ def init_db():
             target_type TEXT NOT NULL,
             target_id TEXT NOT NULL,
             details TEXT NOT NULL
+        )
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS ses_event_records (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            dedup_key TEXT NOT NULL UNIQUE,
+            event_date TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            bounce_type TEXT NOT NULL DEFAULT '',
+            bounce_subtype TEXT NOT NULL DEFAULT '',
+            message_id TEXT NOT NULL,
+            source_arn TEXT NOT NULL DEFAULT '',
+            sending_account_id TEXT NOT NULL DEFAULT '',
+            from_address TEXT NOT NULL DEFAULT '',
+            recipient TEXT NOT NULL DEFAULT '',
+            subject TEXT NOT NULL DEFAULT '',
+            smtp_response TEXT NOT NULL DEFAULT '',
+            remote_mta_ip TEXT NOT NULL DEFAULT '',
+            reporting_mta TEXT NOT NULL DEFAULT '',
+            diagnostic_code TEXT NOT NULL DEFAULT '',
+            user_agent TEXT NOT NULL DEFAULT '',
+            link_url TEXT NOT NULL DEFAULT '',
+            region TEXT NOT NULL DEFAULT 'us-east-1',
+            configuration_set TEXT NOT NULL DEFAULT ''
+        )
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS ses_report_downloads (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            report_date TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            categories_json TEXT NOT NULL,
+            record_count INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'Completed',
+            error_message TEXT NOT NULL DEFAULT ''
+        )
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS ses_auto_schedule (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            run_time_ist TEXT NOT NULL DEFAULT '00:15',
+            categories_json TEXT NOT NULL DEFAULT '["Send","Delivery","Bounce","Complaint","Transient Bounce","Reject","Open","Click"]',
+            region TEXT NOT NULL DEFAULT 'us-east-1',
+            last_run_at TEXT NOT NULL DEFAULT '',
+            last_status TEXT NOT NULL DEFAULT 'Idle'
+        )
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS ses_generated_reports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            dedup_signature TEXT NOT NULL UNIQUE,
+            ses_account_label TEXT NOT NULL,
+            ses_original_account TEXT NOT NULL,
+            dashboard_account_name TEXT NOT NULL,
+            region TEXT NOT NULL DEFAULT 'us-east-1',
+            from_date TEXT NOT NULL,
+            to_date TEXT NOT NULL,
+            report_type TEXT NOT NULL,
+            categories_json TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            csv_content TEXT NOT NULL,
+            record_count INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'Pending',
+            error_message TEXT NOT NULL DEFAULT ''
+        )
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS ses_report_schedules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            accounts_json TEXT NOT NULL,
+            dashboard_account_name TEXT NOT NULL DEFAULT 'Operations_Control_Center',
+            from_date TEXT NOT NULL,
+            to_date TEXT NOT NULL,
+            schedule_date TEXT NOT NULL,
+            time_12h TEXT NOT NULL DEFAULT '12:15 AM',
+            frequency TEXT NOT NULL DEFAULT 'Daily',
+            categories_json TEXT NOT NULL,
+            recipient_emails TEXT NOT NULL DEFAULT '',
+            auto_email INTEGER NOT NULL DEFAULT 1,
+            paused INTEGER NOT NULL DEFAULT 0,
+            last_run_at TEXT NOT NULL DEFAULT '',
+            last_status TEXT NOT NULL DEFAULT 'Pending'
+        )
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS ses_aws_metrics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            dedup_key TEXT NOT NULL UNIQUE,
+            account_id TEXT NOT NULL DEFAULT '',
+            account_label TEXT NOT NULL DEFAULT '',
+            region TEXT NOT NULL DEFAULT 'us-east-1',
+            metric_date TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT 'ses_api',
+            sends INTEGER NOT NULL DEFAULT 0,
+            deliveries INTEGER NOT NULL DEFAULT 0,
+            bounces INTEGER NOT NULL DEFAULT 0,
+            transient_bounces INTEGER NOT NULL DEFAULT 0,
+            complaints INTEGER NOT NULL DEFAULT 0,
+            rejects INTEGER NOT NULL DEFAULT 0,
+            opens INTEGER NOT NULL DEFAULT 0,
+            clicks INTEGER NOT NULL DEFAULT 0,
+            bounce_rate REAL NOT NULL DEFAULT 0.0,
+            complaint_rate REAL NOT NULL DEFAULT 0.0
+        )
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS ses_vdm_insights (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            dedup_key TEXT NOT NULL UNIQUE,
+            account_id TEXT NOT NULL DEFAULT '',
+            account_label TEXT NOT NULL DEFAULT '',
+            region TEXT NOT NULL DEFAULT 'us-east-1',
+            event_date TEXT NOT NULL DEFAULT '',
+            messageid TEXT NOT NULL DEFAULT '',
+            sendtimestamp TEXT NOT NULL DEFAULT '',
+            isp TEXT NOT NULL DEFAULT '',
+            fromaddress TEXT NOT NULL DEFAULT '',
+            destination TEXT NOT NULL DEFAULT '',
+            subject TEXT NOT NULL DEFAULT '',
+            last_delivery_event TEXT NOT NULL DEFAULT '',
+            last_engagement_event TEXT NOT NULL DEFAULT '',
+            last_delivery_event_timestamp TEXT NOT NULL DEFAULT '',
+            last_engagement_event_timestamp TEXT NOT NULL DEFAULT '',
+            bounce_sub_type TEXT NOT NULL DEFAULT '',
+            diagnostic_code TEXT NOT NULL DEFAULT '',
+            opened TEXT NOT NULL DEFAULT '',
+            clicked TEXT NOT NULL DEFAULT '',
+            delivered TEXT NOT NULL DEFAULT '',
+            bounced TEXT NOT NULL DEFAULT '',
+            complained TEXT NOT NULL DEFAULT '',
+            source_ip TEXT NOT NULL DEFAULT '',
+            remote_mta_ip TEXT NOT NULL DEFAULT '',
+            outgoing_ip TEXT NOT NULL DEFAULT '',
+            configuration_set TEXT NOT NULL DEFAULT ''
+        )
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS ses_email_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            mode TEXT NOT NULL DEFAULT 'auto',
+            from_email TEXT NOT NULL DEFAULT '',
+            smtp_host TEXT NOT NULL DEFAULT '',
+            smtp_port INTEGER NOT NULL DEFAULT 587,
+            smtp_user TEXT NOT NULL DEFAULT '',
+            smtp_pass TEXT NOT NULL DEFAULT '',
+            use_ssl INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL DEFAULT ''
         )
     """)
 
@@ -2985,7 +3154,6 @@ async def bulk_auto_renew(request: Request):
                 matched_dash_url = ""
                 cf_blocked_result = None
 
-                # 1. CLOUDFLARE REGISTRAR
                 if registrar in ("cloudflare", "auto"):
                     if not cf_tokens:
                         notes.append("No CF token saved")
@@ -3022,7 +3190,6 @@ async def bulk_auto_renew(request: Request):
                         else:
                             notes.append(f"CF auth failed ({', '.join(cf_token_errors) or 'check CF token'})")
 
-                # 2. DYNADOT API v3
                 if registrar in ("dynadot", "auto") and dynadot_key:
                     async with dyna_lock:
                         q_info = urllib.parse.urlencode(
@@ -3095,7 +3262,6 @@ async def bulk_auto_renew(request: Request):
                             notes.append(f"Dynadot HTTP {st} ({txt[:140]})")
                         await asyncio.sleep(0.35)
 
-                # 3. GODADDY DOMAINS API
                 if registrar in ("godaddy", "auto") and godaddy_key and godaddy_secret:
                     gd_hdrs = {
                         "Authorization": f"sso-key {godaddy_key}:{godaddy_secret}",
@@ -3139,7 +3305,6 @@ async def bulk_auto_renew(request: Request):
                     else:
                         notes.append(f"GoDaddy HTTP {st}")
 
-                # 4. NAMECHEAP XML API
                 if registrar in ("namecheap", "auto") and namecheap_user and namecheap_key and namecheap_ip:
                     q_nc = urllib.parse.urlencode(
                         {
@@ -3269,16 +3434,61 @@ async def bulk_site_check(request: Request):
         return JSONResponse({"ok": False, "error": "No valid domains provided."}, status_code=400)
 
     req_timeout = max(3, min(int(data.get("timeout_sec") or 10), 30))
+    concurrency = max(1, min(int(data.get("concurrency") or 15), 40))
     follow_redirects = str(data.get("follow_redirects", "true")).lower() != "false"
     check_path = (data.get("check_path") or "/").strip()
     if not check_path.startswith("/"):
         check_path = "/" + check_path
 
-    sem = asyncio.Semaphore(15)
+    sem = asyncio.Semaphore(concurrency)
 
     class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             return None
+
+    def _extract_server_cdn(hdr_lower: dict) -> str:
+        srv = hdr_lower.get("server", "")
+        if "cf-ray" in hdr_lower or "cloudflare" in srv:
+            return "Cloudflare"
+        if "x-amz-cf-id" in hdr_lower or "cloudfront" in srv:
+            return "Amazon CloudFront"
+        if "amazons3" in srv:
+            return "Amazon S3"
+        if srv:
+            return srv[:40].title()
+        return ""
+
+    def _extract_html_title(resp, hdr_lower: dict) -> str:
+        ctype = hdr_lower.get("content-type", "")
+        if ctype and "html" not in ctype and "xml" not in ctype:
+            return ""
+        try:
+            raw_chunk = resp.read(32768) or b""
+            if "gzip" in hdr_lower.get("content-encoding", "") and raw_chunk[:2] == b"\x1f\x8b":
+                raw_chunk = gzip.decompress(raw_chunk)
+            text = raw_chunk.decode("utf-8", errors="ignore")
+            m = re.search(r"<title[^>]*>(.*?)</title>", text, flags=re.I | re.S)
+            if m:
+                import html as _html
+                cleaned = re.sub(r"\s+", " ", _html.unescape(m.group(1))).strip()
+                return cleaned[:120]
+        except Exception:
+            pass
+        return ""
+
+    def _get_ssl_cert_expiry(domain: str, ssl_ctx: ssl.SSLContext) -> Tuple[str, Optional[int]]:
+        try:
+            with socket.create_connection((domain, 443), timeout=min(req_timeout, 5)) as raw_sock:
+                with ssl_ctx.wrap_socket(raw_sock, server_hostname=domain) as tls_sock:
+                    cert = tls_sock.getpeercert() or {}
+                    not_after = cert.get("notAfter")
+                    if not_after:
+                        exp_dt = datetime.strptime(not_after, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
+                        days_left = (exp_dt - datetime.now(timezone.utc)).days
+                        return exp_dt.strftime("%Y-%m-%d"), days_left
+        except Exception:
+            pass
+        return "", None
 
     def _probe_single_url(url: str, ssl_ctx: ssl.SSLContext):
         t0 = _time.perf_counter()
@@ -3307,6 +3517,8 @@ async def bulk_site_check(request: Request):
                     "response_ms": ms,
                     "final_url": final_url,
                     "frame_blocked": frame_blocked,
+                    "page_title": _extract_html_title(resp, hdr_lower),
+                    "server_cdn": _extract_server_cdn(hdr_lower),
                     "error": "",
                     "category": "working" if 200 <= code < 400 else "not_working",
                 }
@@ -3314,12 +3526,15 @@ async def bulk_site_check(request: Request):
             ms = int((_time.perf_counter() - t0) * 1000)
             code = int(he.code or 0)
             reason = str(he.reason or f"HTTP {code}")
+            hdr_lower = {k.lower(): v.lower() for k, v in (he.headers.items() if he.headers else [])}
             return {
                 "ok": False,
                 "http_code": code,
                 "response_ms": ms,
                 "final_url": url,
                 "frame_blocked": True,
+                "page_title": _extract_html_title(he, hdr_lower),
+                "server_cdn": _extract_server_cdn(hdr_lower),
                 "error": f"HTTP {code}: {reason}",
                 "category": "not_working",
             }
@@ -3414,8 +3629,9 @@ async def bulk_site_check(request: Request):
             }
 
     def _check_domain_sync(domain: str) -> dict:
+        resolved_ip = ""
         try:
-            socket.gethostbyname(domain)
+            resolved_ip = socket.gethostbyname(domain)
         except socket.gaierror as ge:
             return {
                 "domain": domain,
@@ -3424,6 +3640,11 @@ async def bulk_site_check(request: Request):
                 "status_color": "yellow",
                 "http_code": 0,
                 "response_ms": 0,
+                "resolved_ip": "",
+                "page_title": "",
+                "server_cdn": "",
+                "ssl_expiry": "",
+                "ssl_days_left": None,
                 "error": f"DNS Error: {str(ge)[:120]}",
                 "preview_url": "",
                 "frame_blocked": True,
@@ -3434,6 +3655,7 @@ async def bulk_site_check(request: Request):
         strict_ctx = ssl.create_default_context()
         https_res = _probe_single_url(f"https://{domain}{check_path}", strict_ctx)
         if https_res["category"] == "working":
+            ssl_exp, ssl_days = _get_ssl_cert_expiry(domain, strict_ctx)
             return {
                 "domain": domain,
                 "ok": True,
@@ -3441,6 +3663,11 @@ async def bulk_site_check(request: Request):
                 "status_color": "green",
                 "http_code": https_res["http_code"],
                 "response_ms": https_res["response_ms"],
+                "resolved_ip": resolved_ip,
+                "page_title": https_res.get("page_title", ""),
+                "server_cdn": https_res.get("server_cdn", ""),
+                "ssl_expiry": ssl_exp,
+                "ssl_days_left": ssl_days,
                 "error": "",
                 "preview_url": https_res["final_url"],
                 "frame_blocked": https_res["frame_blocked"],
@@ -3455,6 +3682,11 @@ async def bulk_site_check(request: Request):
                 "status_color": "green",
                 "http_code": http_res["http_code"],
                 "response_ms": http_res["response_ms"],
+                "resolved_ip": resolved_ip,
+                "page_title": http_res.get("page_title", ""),
+                "server_cdn": http_res.get("server_cdn", ""),
+                "ssl_expiry": "",
+                "ssl_days_left": None,
                 "error": https_res["error"] if https_res["error"] else "HTTPS unavailable, HTTP active",
                 "preview_url": http_res["final_url"],
                 "frame_blocked": http_res["frame_blocked"],
@@ -3462,6 +3694,7 @@ async def bulk_site_check(request: Request):
 
         best = https_res if https_res["http_code"] >= 400 else (http_res if http_res["http_code"] >= 400 else https_res)
         if best["category"] == "not_working":
+            ssl_exp, ssl_days = _get_ssl_cert_expiry(domain, strict_ctx) if best is https_res else ("", None)
             return {
                 "domain": domain,
                 "ok": False,
@@ -3469,6 +3702,11 @@ async def bulk_site_check(request: Request):
                 "status_color": "red",
                 "http_code": best["http_code"],
                 "response_ms": best["response_ms"],
+                "resolved_ip": resolved_ip,
+                "page_title": best.get("page_title", ""),
+                "server_cdn": best.get("server_cdn", ""),
+                "ssl_expiry": ssl_exp,
+                "ssl_days_left": ssl_days,
                 "error": best["error"],
                 "preview_url": best["final_url"] if best["http_code"] in (404, 403, 500, 502, 503) else "",
                 "frame_blocked": best["frame_blocked"],
@@ -3481,6 +3719,11 @@ async def bulk_site_check(request: Request):
             "status_color": "yellow",
             "http_code": best["http_code"],
             "response_ms": best["response_ms"],
+            "resolved_ip": resolved_ip,
+            "page_title": "",
+            "server_cdn": "",
+            "ssl_expiry": "",
+            "ssl_days_left": None,
             "error": best["error"],
             "preview_url": "",
             "frame_blocked": True,
@@ -3507,7 +3750,3385 @@ async def bulk_site_check(request: Request):
         }
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"Server error in bulk_site_check: {exc}"}, status_code=500)
-        COUNTRY_ADDRESS_POOL = {
+
+
+# ==========================================
+# TAB 17: AWS SES REPORTS DOWNLOAD & MANAGEMENT
+# ==========================================
+import threading
+
+SES_REPORT_CSV_COLUMNS = [
+    "timestamp",
+    "event_type",
+    "bounce_type",
+    "bounce_subtype",
+    "message_id",
+    "source_arn",
+    "sending_account_id",
+    "from_address",
+    "recipient",
+    "subject",
+    "smtp_response",
+    "remote_mta_ip",
+    "reporting_mta",
+    "diagnostic_code",
+    "user_agent",
+    "link_url",
+    "region",
+    "configuration_set",
+]
+
+SES_ALL_CATEGORIES = [
+    "Send",
+    "Delivery",
+    "Bounce",
+    "Permanent Bounce",
+    "Transient Bounce",
+    "Delivery Delay",
+    "Complaint",
+    "Reject",
+    "Rendering Failure",
+    "Open",
+    "Click",
+    "Subscription",
+]
+
+
+def _normalize_ses_category(raw_cat: str, bounce_type: str = "") -> str:
+    c = (raw_cat or "").strip().lower().replace("_", " ").replace("-", " ")
+    bt = (bounce_type or "").strip().lower()
+    if c in ("transient bounce", "transist bounce", "transient"):
+        return "Transient Bounce"
+    if c in ("permanent bounce", "permanent", "undetermined bounce"):
+        return "Permanent Bounce"
+    if c == "bounce" and bt == "transient":
+        return "Transient Bounce"
+    if c in ("delivery delay", "deliverydelay", "delay"):
+        return "Delivery Delay"
+    if c in ("rendering failure", "renderingfailure"):
+        return "Rendering Failure"
+    mapping = {
+        "send": "Send",
+        "delivery": "Delivery",
+        "bounce": "Bounce",
+        "complaint": "Complaint",
+        "reject": "Reject",
+        "open": "Open",
+        "click": "Click",
+        "subscription": "Subscription",
+    }
+    return mapping.get(c, (raw_cat or "Send").strip().title())
+
+
+def _build_exact_ses_csv(rows: list[dict]) -> str:
+    buf = io.StringIO()
+    writer = csv.DictWriter(
+        buf,
+        fieldnames=SES_REPORT_CSV_COLUMNS,
+        extrasaction="ignore",
+        lineterminator="\r\n",
+    )
+    writer.writeheader()
+    for r in rows:
+        writer.writerow({col: (r.get(col) if r.get(col) is not None else "") for col in SES_REPORT_CSV_COLUMNS})
+    return buf.getvalue()
+
+
+def _query_ses_events(
+    start_date: str = "",
+    end_date: str = "",
+    categories: Optional[list[str]] = None,
+    email_filter: str = "",
+    message_id_filter: str = "",
+    region_filter: str = "",
+) -> list[dict]:
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    sql = f"SELECT {', '.join(SES_REPORT_CSV_COLUMNS)}, event_date FROM ses_event_records WHERE 1=1"
+    params = []
+
+    if start_date:
+        sql += " AND event_date >= ?"
+        params.append(start_date[:10])
+    if end_date:
+        sql += " AND event_date <= ?"
+        params.append(end_date[:10])
+    if region_filter and region_filter.lower() != "all":
+        sql += " AND lower(region) = ?"
+        params.append(region_filter.strip().lower())
+    if email_filter:
+        ef = f"%{email_filter.strip().lower()}%"
+        sql += " AND (lower(recipient) LIKE ? OR lower(from_address) LIKE ?)"
+        params.extend([ef, ef])
+    if message_id_filter:
+        mf = f"%{message_id_filter.strip().lower()}%"
+        sql += " AND lower(message_id) LIKE ?"
+        params.append(mf)
+
+    sql += " ORDER BY timestamp ASC, id ASC"
+    raw_rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+    conn.close()
+
+    allowed_cats = None
+    if categories:
+        allowed_cats = {_normalize_ses_category(c) for c in categories if str(c).strip()}
+        if "Permanent Bounce" in allowed_cats:
+            allowed_cats.add("Bounce")
+        if "Bounce" in allowed_cats:
+            allowed_cats.add("Permanent Bounce")
+
+    deduped = []
+    seen_keys = set()
+    for row in raw_rows:
+        cat_norm = _normalize_ses_category(row.get("event_type", ""), row.get("bounce_type", ""))
+        row["event_type"] = cat_norm
+        if allowed_cats is not None and allowed_cats and cat_norm not in allowed_cats:
+            continue
+        k = f"{row.get('message_id','')}|{cat_norm}|{row.get('recipient','')}|{row.get('timestamp','')}"
+        if k in seen_keys:
+            continue
+        seen_keys.add(k)
+        deduped.append(row)
+
+    return deduped
+
+
+def _record_ses_download_history(
+    report_date: str,
+    filename: str,
+    categories: list[str],
+    record_count: int,
+    status: str = "Completed",
+    error_message: str = "",
+):
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute(
+        """
+        INSERT INTO ses_report_downloads
+        (created_at, report_date, filename, categories_json, record_count, status, error_message)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            datetime.now().strftime("%Y-%m-%d %I:%M:%S %p"),
+            report_date or datetime.now().strftime("%Y-%m-%d"),
+            filename,
+            json.dumps(categories or SES_ALL_CATEGORIES),
+            int(record_count),
+            status,
+            str(error_message)[:300],
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+
+def _sanitize_file_token(val: str, fallback: str = "SESAccount") -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", (val or "").strip()).strip("_.")
+    return cleaned or fallback
+
+
+def _build_ses_report_filename(
+    account_label: str,
+    ses_original_account: str,
+    generation_date: str = "",
+    ext: str = "csv",
+) -> str:
+    now_dt = datetime.now()
+    default_date = f"{now_dt.day}-{now_dt.strftime('%b-%Y')}"
+    p_label = _sanitize_file_token(account_label, "SES_Account")
+    p_orig = _sanitize_file_token(ses_original_account, p_label)
+    p_date = _sanitize_file_token(generation_date or default_date, default_date)
+    return f"{p_label}_{p_orig}_{p_date}.{ext.lstrip('.')}"
+
+
+def _format_ses_report_date_token(dt: Optional[datetime] = None) -> str:
+    d = dt or datetime.now()
+    return f"{d.day}-{d.strftime('%b-%Y')}"
+
+
+def _normalize_aws_region(raw_region: str, fallback: str = "us-east-1") -> str:
+    txt = (raw_region or "").strip().lower()
+    m = re.search(r"\b(eusc-[a-z]+-[a-z]+-\d+|[a-z]{2}(?:-gov)?-[a-z]+-\d+)\b", txt)
+    if m:
+        return m.group(1)
+    if re.fullmatch(r"[a-z0-9-]+", txt):
+        return txt
+    return fallback
+
+
+def _resolve_ses_original_account_name(acc_obj: dict) -> str:
+    explicit = (acc_obj.get("ses_original_account") or acc_obj.get("original_account_name") or acc_obj.get("account_alias") or "").strip()
+    if explicit:
+        return explicit
+    ak = (acc_obj.get("access_key") or "").strip()
+    sk = (acc_obj.get("secret_key") or "").strip()
+    reg = _normalize_aws_region(acc_obj.get("region") or "us-east-1")
+    if ak and sk:
+        try:
+            iam = boto3.client(
+                "iam",
+                region_name=reg,
+                aws_access_key_id=ak,
+                aws_secret_access_key=sk,
+            )
+            aliases = (iam.list_account_aliases() or {}).get("AccountAliases") or []
+            if aliases and str(aliases[0]).strip():
+                return str(aliases[0]).strip()
+        except Exception:
+            pass
+        try:
+            sts = boto3.client(
+                "sts",
+                region_name=reg,
+                aws_access_key_id=ak,
+                aws_secret_access_key=sk,
+            )
+            ident = sts.get_caller_identity()
+            acct_id = str(ident.get("Account") or "").strip()
+            if acct_id:
+                return acct_id
+        except Exception:
+            pass
+    explicit_id = (acc_obj.get("account_id") or "").strip()
+    if explicit_id:
+        return explicit_id
+    return _sanitize_file_token(acc_obj.get("label") or "SES_Account", "SES_Account")
+
+
+SES_STATS_CSV_COLUMNS = [
+    "date",
+    "timestamp",
+    "account_id",
+    "account_label",
+    "region",
+    "source",
+    "send",
+    "delivery",
+    "bounce",
+    "transient_bounce",
+    "complaint",
+    "reject",
+    "open",
+    "click",
+    "bounce_rate_pct",
+    "complaint_rate_pct",
+]
+
+SES_SUPPRESSION_CSV_COLUMNS = [
+    "last_update_time",
+    "account_id",
+    "account_label",
+    "region",
+    "email_address",
+    "reason",
+    "message_id",
+    "feedback_id",
+]
+
+SES_IDENTITIES_CSV_COLUMNS = [
+    "account_id",
+    "account_label",
+    "region",
+    "identity",
+    "identity_type",
+    "sending_enabled",
+    "verification_status",
+    "dkim_status",
+    "mail_from_domain",
+    "configuration_set",
+    "account_mode",
+    "max_24h_send",
+    "sent_last_24h",
+    "max_send_rate",
+]
+
+SES_VDM_INSIGHTS_CSV_COLUMNS = [
+    "messageid",
+    "sendtimestamp",
+    "isp",
+    "fromaddress",
+    "destination",
+    "subject",
+    "last_delivery_event",
+    "last_engagement_event",
+    "last_delivery_event_timestamp",
+    "last_engagement_event_timestamp",
+    "bounce_sub_type",
+    "diagnostic_code",
+    "opened",
+    "clicked",
+    "delivered",
+    "bounced",
+    "complained",
+    "source_ip",
+    "remote_mta_ip",
+    "outgoing_ip",
+    "configuration_set",
+]
+
+
+def _csv_quote_aws_ses_cell(val) -> str:
+    """Format a cell to match native AWS SES Message Insights CSV quoting."""
+    if val is None:
+        return ""
+    s = str(val)
+    if s == "":
+        return ""
+    return '"' + s.replace('"', '""') + '"'
+
+
+def _build_vdm_insights_csv(rows: list[dict]) -> str:
+    """Build exact 21-column AWS SES VDM Message Insights CSV."""
+    lines = [",".join(_csv_quote_aws_ses_cell(col) for col in SES_VDM_INSIGHTS_CSV_COLUMNS)]
+    for r in rows:
+        lines.append(",".join(_csv_quote_aws_ses_cell(r.get(col, "")) for col in SES_VDM_INSIGHTS_CSV_COLUMNS))
+    return "\r\n".join(lines) + "\r\n"
+
+
+def _save_vdm_insights_rows_to_db(
+    rows: list[dict],
+    account_id: str = "",
+    account_label: str = "",
+    region: str = "us-east-1",
+) -> Tuple[int, int]:
+    """Upsert 21-column AWS SES VDM Message Insights rows into SQLite."""
+    if not rows:
+        return 0, 0
+    saved = 0
+    updated = 0
+    conn = sqlite3.connect(DB_PATH)
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        norm_row = {str(k).strip().lower(): ("" if v is None else str(v)) for k, v in r.items() if k is not None}
+        msg_id = norm_row.get("messageid", "").strip()
+        dest = norm_row.get("destination", "").strip()
+        send_ts = norm_row.get("sendtimestamp", "").strip()
+        if not msg_id and not dest:
+            continue
+        ev_date = send_ts[:10] if len(send_ts) >= 10 else datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        dkey = hashlib.sha256(f"{account_id}|{region}|{msg_id}|{dest}|{send_ts}".encode("utf-8")).hexdigest()
+        existed = conn.execute("SELECT 1 FROM ses_vdm_insights WHERE dedup_key = ?", (dkey,)).fetchone()
+        col_vals = [norm_row.get(col, "") for col in SES_VDM_INSIGHTS_CSV_COLUMNS]
+        conn.execute(
+            f"""
+            INSERT INTO ses_vdm_insights
+            (dedup_key, account_id, account_label, region, event_date, {', '.join(SES_VDM_INSIGHTS_CSV_COLUMNS)})
+            VALUES (?, ?, ?, ?, ?, {', '.join('?' for _ in SES_VDM_INSIGHTS_CSV_COLUMNS)})
+            ON CONFLICT(dedup_key) DO UPDATE SET
+                account_label = CASE WHEN excluded.account_label != '' THEN excluded.account_label ELSE ses_vdm_insights.account_label END,
+                last_delivery_event = excluded.last_delivery_event,
+                last_engagement_event = excluded.last_engagement_event,
+                last_delivery_event_timestamp = excluded.last_delivery_event_timestamp,
+                last_engagement_event_timestamp = excluded.last_engagement_event_timestamp,
+                bounce_sub_type = excluded.bounce_sub_type,
+                diagnostic_code = excluded.diagnostic_code,
+                opened = excluded.opened,
+                clicked = excluded.clicked,
+                delivered = excluded.delivered,
+                bounced = excluded.bounced,
+                complained = excluded.complained,
+                source_ip = excluded.source_ip,
+                remote_mta_ip = excluded.remote_mta_ip,
+                outgoing_ip = excluded.outgoing_ip,
+                configuration_set = excluded.configuration_set
+            """,
+            [dkey, account_id, account_label, region, ev_date, *col_vals],
+        )
+        if existed:
+            updated += 1
+        else:
+            saved += 1
+    conn.commit()
+    conn.close()
+    return saved, updated
+
+
+def _filter_vdm_insights_rows_by_categories(rows: list[dict], categories: Optional[list[str]] = None) -> list[dict]:
+    """Filter 21-column AWS SES VDM rows using UI Report Categories."""
+    if not categories:
+        return rows
+    allowed = {_normalize_ses_category(c) for c in categories if str(c).strip()}
+    if not allowed or len(allowed) >= len(SES_ALL_CATEGORIES):
+        return rows
+
+    filtered = []
+    for r in rows:
+        lde = str(r.get("last_delivery_event") or "").strip().upper()
+        lee = str(r.get("last_engagement_event") or "").strip().upper()
+        is_deliv = str(r.get("delivered") or "").strip().lower() == "true" or lde == "DELIVERY"
+        is_tbounce = lde == "TRANSIENT_BOUNCE"
+        is_bounce = str(r.get("bounced") or "").strip().lower() == "true" or lde in (
+            "PERMANENT_BOUNCE",
+            "UNDETERMINED_BOUNCE",
+            "TRANSIENT_BOUNCE",
+            "BOUNCE",
+        )
+        is_pbounce = (lde in ("PERMANENT_BOUNCE", "UNDETERMINED_BOUNCE")) or (is_bounce and not is_tbounce)
+        is_delay = "DELAY" in lde
+        is_comp = str(r.get("complained") or "").strip().lower() == "true" or lde == "COMPLAINT"
+        is_open = str(r.get("opened") or "").strip().lower() == "true" or lee == "OPEN"
+        is_click = str(r.get("clicked") or "").strip().lower() == "true" or lee == "CLICK"
+        is_reject = lde == "REJECT"
+        is_render_fail = "RENDERING" in lde
+        is_sub = "SUBSCRIPTION" in lde or "SUBSCRIPTION" in lee
+        is_send = bool(r.get("sendtimestamp") or lde == "SEND")
+
+        match = False
+        if "Send" in allowed and is_send:
+            match = True
+        elif "Delivery" in allowed and is_deliv:
+            match = True
+        elif "Bounce" in allowed and is_bounce:
+            match = True
+        elif "Permanent Bounce" in allowed and is_pbounce:
+            match = True
+        elif "Transient Bounce" in allowed and is_tbounce:
+            match = True
+        elif "Delivery Delay" in allowed and is_delay:
+            match = True
+        elif "Complaint" in allowed and is_comp:
+            match = True
+        elif "Reject" in allowed and is_reject:
+            match = True
+        elif "Rendering Failure" in allowed and is_render_fail:
+            match = True
+        elif "Open" in allowed and is_open:
+            match = True
+        elif "Click" in allowed and is_click:
+            match = True
+        elif "Subscription" in allowed and is_sub:
+            match = True
+        if match:
+            filtered.append(r)
+    return filtered
+
+
+def _query_vdm_insights(
+    start_date: str = "",
+    end_date: str = "",
+    categories: Optional[list[str]] = None,
+    email_filter: str = "",
+    message_id_filter: str = "",
+    region_filter: str = "all",
+    account_id_filter: str = "",
+) -> list[dict]:
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    sql = f"SELECT {', '.join(SES_VDM_INSIGHTS_CSV_COLUMNS)}, account_id, account_label, region, event_date FROM ses_vdm_insights WHERE 1=1"
+    params = []
+    if start_date:
+        sql += " AND event_date >= ?"
+        params.append(start_date[:10])
+    if end_date:
+        sql += " AND event_date <= ?"
+        params.append(end_date[:10])
+    if region_filter and region_filter.lower() != "all":
+        sql += " AND lower(region) = ?"
+        params.append(region_filter.strip().lower())
+    if account_id_filter:
+        sql += " AND (account_id = ? OR account_id = '')"
+        params.append(account_id_filter.strip())
+    if email_filter:
+        ef = f"%{email_filter.strip().lower()}%"
+        sql += " AND (lower(destination) LIKE ? OR lower(fromaddress) LIKE ?)"
+        params.extend([ef, ef])
+    if message_id_filter:
+        mf = f"%{message_id_filter.strip().lower()}%"
+        sql += " AND lower(messageid) LIKE ?"
+        params.append(mf)
+    sql += " ORDER BY sendtimestamp DESC, id DESC"
+    rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+    conn.close()
+    return _filter_vdm_insights_rows_by_categories(rows, categories)
+
+
+def _fetch_sesv2_message_insights_export(
+    ses_v2,
+    reg: str,
+    label: str,
+    aws_account_id: str,
+    start_dt: datetime,
+    end_dt: datetime,
+    max_wait_secs: int = 45,
+) -> Tuple[list[dict], list[str]]:
+    """Call SESv2 CreateExportJob (MessageInsightsDataSource) to pull live 21-column CSV."""
+    import time as _time
+
+    warnings = []
+    now_utc = datetime.now(timezone.utc) - timedelta(seconds=5)
+    q_end = min(end_dt, now_utc)
+    if start_dt >= q_end:
+        return [], warnings
+
+    s3_url = ""
+    try:
+        create_res = ses_v2.create_export_job(
+            ExportDataSource={
+                "MessageInsightsDataSource": {
+                    "StartDate": start_dt,
+                    "EndDate": q_end,
+                    "MaxResults": 10000,
+                }
+            },
+            ExportDestination={"DataFormat": "CSV"},
+        )
+        job_id = create_res.get("JobId") or ""
+        if job_id:
+            deadline = _time.monotonic() + max_wait_secs
+            while _time.monotonic() < deadline:
+                job_info = ses_v2.get_export_job(JobId=job_id)
+                st = str(job_info.get("JobStatus") or "").upper()
+                if st == "COMPLETED":
+                    s3_url = str((job_info.get("ExportDestination") or {}).get("S3Url") or "").strip()
+                    break
+                if st in ("FAILED", "CANCELLED"):
+                    fail_msg = str((job_info.get("FailureInfo") or {}).get("ErrorMessage") or st)
+                    warnings.append(f"VDM Export Job {st}: {fail_msg[:120]}")
+                    break
+                _time.sleep(1.5)
+            else:
+                warnings.append(f"VDM Export Job {job_id} timed out after {max_wait_secs}s; check completed export jobs.")
+    except Exception as exc:
+        err_str = str(exc)
+        warnings.append(f"SESv2 CreateExportJob: {err_str[:140]}")
+        # Fallback: inspect recent completed MESSAGE_INSIGHTS jobs if rate-limited
+        try:
+            jobs = (ses_v2.list_export_jobs(ExportSourceType="MESSAGE_INSIGHTS", JobStatus="COMPLETED", PageSize=5) or {}).get("ExportJobs") or []
+            if jobs:
+                latest_id = jobs[0].get("JobId") or ""
+                if latest_id:
+                    job_info = ses_v2.get_export_job(JobId=latest_id)
+                    s3_url = str((job_info.get("ExportDestination") or {}).get("S3Url") or "").strip()
+        except Exception:
+            pass
+
+    if not s3_url:
+        return [], warnings
+
+    try:
+        dl = requests.get(s3_url, timeout=30)
+        if dl.status_code != 200:
+            warnings.append(f"VDM Export Download HTTP {dl.status_code}")
+            return [], warnings
+        raw_bytes = dl.content
+        if raw_bytes[:2] == b"\x1f\x8b":
+            raw_bytes = gzip.decompress(raw_bytes)
+        csv_text = raw_bytes.decode("utf-8", errors="ignore")
+        parsed = list(csv.DictReader(io.StringIO(csv_text)))
+        norm_rows = []
+        for row in parsed:
+            clean = {str(k).strip().lower(): ("" if v is None else str(v)) for k, v in row.items() if k is not None}
+            out_row = {col: clean.get(col, "") for col in SES_VDM_INSIGHTS_CSV_COLUMNS}
+            if out_row.get("messageid") or out_row.get("destination"):
+                norm_rows.append(out_row)
+        if norm_rows:
+            _save_vdm_insights_rows_to_db(
+                norm_rows,
+                account_id=aws_account_id,
+                account_label=label,
+                region=reg,
+            )
+            if len(norm_rows) >= 10000:
+                warnings.append("VDM Export returned 10,000 rows (AWS SES single-export limit); narrow date range for complete logs.")
+        return norm_rows, warnings
+    except Exception as exc:
+        warnings.append(f"VDM Export CSV Parse: {str(exc)[:120]}")
+        return [], warnings
+
+
+def _build_csv_from_columns(rows: list[dict], columns: list[str]) -> str:
+    buf = io.StringIO()
+    writer = csv.DictWriter(
+        buf,
+        fieldnames=columns,
+        extrasaction="ignore",
+        lineterminator="\r\n",
+    )
+    writer.writeheader()
+    for r in rows:
+        writer.writerow({col: (r.get(col) if r.get(col) is not None else "") for col in columns})
+    return buf.getvalue()
+
+
+def _parse_date_range_utc(from_date: str, to_date: str) -> Tuple[datetime, datetime]:
+    today = datetime.now(timezone.utc).date()
+    try:
+        sd = datetime.strptime((from_date or "")[:10], "%Y-%m-%d").date()
+    except Exception:
+        sd = today
+    try:
+        ed = datetime.strptime((to_date or "")[:10], "%Y-%m-%d").date()
+    except Exception:
+        ed = sd
+    if sd > ed:
+        sd, ed = ed, sd
+    start_dt = datetime(sd.year, sd.month, sd.day, 0, 0, 0, tzinfo=timezone.utc)
+    end_dt = datetime(ed.year, ed.month, ed.day, 23, 59, 59, tzinfo=timezone.utc)
+    return start_dt, end_dt
+
+
+def _flatten_aws_ses_sns_event(raw_obj: dict, default_region: str = "us-east-1", default_account_id: str = "") -> list[dict]:
+    if not isinstance(raw_obj, dict):
+        return []
+    # Unwrap SNS envelope if present
+    if "Records" in raw_obj and isinstance(raw_obj["Records"], list):
+        out = []
+        for item in raw_obj["Records"]:
+            if isinstance(item, dict) and isinstance(item.get("Sns"), dict):
+                msg_str = item["Sns"].get("Message") or ""
+                try:
+                    inner = json.loads(msg_str)
+                    out.extend(_flatten_aws_ses_sns_event(inner, default_region, default_account_id))
+                except Exception:
+                    pass
+        if out:
+            return out
+    if "Message" in raw_obj and isinstance(raw_obj["Message"], str) and "mail" not in raw_obj:
+        try:
+            inner = json.loads(raw_obj["Message"])
+            return _flatten_aws_ses_sns_event(inner, default_region, default_account_id)
+        except Exception:
+            pass
+
+    # Already in flat OCC 18-col format
+    if "message_id" in raw_obj and "mail" not in raw_obj:
+        return [raw_obj]
+
+    mail = raw_obj.get("mail") if isinstance(raw_obj.get("mail"), dict) else {}
+    if not mail:
+        return []
+
+    ev_raw = raw_obj.get("eventType") or raw_obj.get("notificationType") or "Send"
+    ev_type = _normalize_ses_category(str(ev_raw))
+    msg_id = str(mail.get("messageId") or "").strip()
+    if not msg_id:
+        return []
+
+    mail_ts = str(mail.get("timestamp") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")).strip()
+    source_arn = str(mail.get("sourceArn") or "").strip()
+    region = default_region
+    if source_arn.startswith("arn:aws:ses:"):
+        parts = source_arn.split(":")
+        if len(parts) > 3 and parts[3]:
+            region = parts[3]
+
+    tags = mail.get("tags") if isinstance(mail.get("tags"), dict) else {}
+    cfg_list = tags.get("ses:configuration-set") or []
+    cfg_set = str(cfg_list[0]) if isinstance(cfg_list, list) and cfg_list else str(tags.get("configuration_set") or "")
+    common_hdrs = mail.get("commonHeaders") if isinstance(mail.get("commonHeaders"), dict) else {}
+    subject = str(common_hdrs.get("subject") or "").strip()
+    from_addr = str(mail.get("source") or "").strip()
+    acct_id = str(mail.get("sendingAccountId") or default_account_id or "").strip()
+    dests = [str(d).strip() for d in (mail.get("destination") or []) if str(d).strip()]
+
+    base = {
+        "timestamp": mail_ts,
+        "event_type": ev_type,
+        "bounce_type": "",
+        "bounce_subtype": "",
+        "message_id": msg_id,
+        "source_arn": source_arn,
+        "sending_account_id": acct_id,
+        "from_address": from_addr,
+        "recipient": dests[0] if dests else "",
+        "subject": subject,
+        "smtp_response": "",
+        "remote_mta_ip": "",
+        "reporting_mta": "",
+        "diagnostic_code": "",
+        "user_agent": "",
+        "link_url": "",
+        "region": region,
+        "configuration_set": cfg_set,
+    }
+
+    rows_out = []
+    if ev_raw.lower() == "bounce" and isinstance(raw_obj.get("bounce"), dict):
+        b = raw_obj["bounce"]
+        bt = str(b.get("bounceType") or "").strip()
+        bst = str(b.get("bounceSubType") or "").strip()
+        ts = str(b.get("timestamp") or mail_ts).strip()
+        rep_mta = str(b.get("reportingMTA") or "").strip()
+        rem_ip = str(b.get("remoteMtaIp") or "").strip()
+        norm_ev = _normalize_ses_category("Bounce", bt)
+        brecips = b.get("bouncedRecipients") or []
+        if brecips:
+            for br in brecips:
+                r_obj = dict(base)
+                r_obj.update({
+                    "timestamp": ts,
+                    "event_type": norm_ev,
+                    "bounce_type": bt,
+                    "bounce_subtype": bst,
+                    "recipient": str(br.get("emailAddress") or base["recipient"]).strip(),
+                    "smtp_response": str(br.get("status") or "").strip(),
+                    "diagnostic_code": str(br.get("diagnosticCode") or "").strip(),
+                    "reporting_mta": rep_mta,
+                    "remote_mta_ip": rem_ip,
+                })
+                rows_out.append(r_obj)
+        else:
+            r_obj = dict(base)
+            r_obj.update({"timestamp": ts, "event_type": norm_ev, "bounce_type": bt, "bounce_subtype": bst, "reporting_mta": rep_mta, "remote_mta_ip": rem_ip})
+            rows_out.append(r_obj)
+    elif ev_raw.lower() == "complaint" and isinstance(raw_obj.get("complaint"), dict):
+        c = raw_obj["complaint"]
+        ts = str(c.get("timestamp") or mail_ts).strip()
+        fb_type = str(c.get("complaintFeedbackType") or "").strip()
+        crecips = c.get("complainedRecipients") or []
+        if crecips:
+            for cr in crecips:
+                r_obj = dict(base)
+                r_obj.update({
+                    "timestamp": ts,
+                    "event_type": "Complaint",
+                    "recipient": str(cr.get("emailAddress") or base["recipient"]).strip(),
+                    "diagnostic_code": fb_type,
+                })
+                rows_out.append(r_obj)
+        else:
+            r_obj = dict(base)
+            r_obj.update({"timestamp": ts, "event_type": "Complaint", "diagnostic_code": fb_type})
+            rows_out.append(r_obj)
+    elif ev_raw.lower() == "delivery" and isinstance(raw_obj.get("delivery"), dict):
+        d = raw_obj["delivery"]
+        ts = str(d.get("timestamp") or mail_ts).strip()
+        drecips = d.get("recipients") or dests or [""]
+        for dr in drecips:
+            r_obj = dict(base)
+            r_obj.update({
+                "timestamp": ts,
+                "event_type": "Delivery",
+                "recipient": str(dr).strip(),
+                "smtp_response": str(d.get("smtpResponse") or "").strip(),
+                "remote_mta_ip": str(d.get("remoteMtaIp") or "").strip(),
+                "reporting_mta": str(d.get("reportingMTA") or "").strip(),
+            })
+            rows_out.append(r_obj)
+    elif ev_raw.lower() == "reject" and isinstance(raw_obj.get("reject"), dict):
+        rej = raw_obj["reject"]
+        for dr in (dests or [""]):
+            r_obj = dict(base)
+            r_obj.update({"event_type": "Reject", "recipient": dr, "diagnostic_code": str(rej.get("reason") or "").strip()})
+            rows_out.append(r_obj)
+    elif ev_raw.lower() == "open" and isinstance(raw_obj.get("open"), dict):
+        op = raw_obj["open"]
+        r_obj = dict(base)
+        r_obj.update({
+            "timestamp": str(op.get("timestamp") or mail_ts).strip(),
+            "event_type": "Open",
+            "user_agent": str(op.get("userAgent") or "").strip(),
+            "remote_mta_ip": str(op.get("ipAddress") or "").strip(),
+        })
+        rows_out.append(r_obj)
+    elif ev_raw.lower() == "click" and isinstance(raw_obj.get("click"), dict):
+        cl = raw_obj["click"]
+        r_obj = dict(base)
+        r_obj.update({
+            "timestamp": str(cl.get("timestamp") or mail_ts).strip(),
+            "event_type": "Click",
+            "user_agent": str(cl.get("userAgent") or "").strip(),
+            "link_url": str(cl.get("link") or "").strip(),
+            "remote_mta_ip": str(cl.get("ipAddress") or "").strip(),
+        })
+        rows_out.append(r_obj)
+    else:
+        for dr in (dests or [""]):
+            r_obj = dict(base)
+            r_obj["recipient"] = dr
+            rows_out.append(r_obj)
+    return rows_out
+
+
+def _ingest_ses_records_to_db(records: list[dict], default_region: str = "us-east-1", default_account_id: str = "") -> Tuple[int, int]:
+    inserted = 0
+    duplicates_skipped = 0
+    conn = sqlite3.connect(DB_PATH)
+    for raw_rec in records:
+        if not isinstance(raw_rec, dict):
+            continue
+        expanded = _flatten_aws_ses_sns_event(raw_rec, default_region=default_region, default_account_id=default_account_id)
+        for rec in expanded:
+            ts = str(rec.get("timestamp") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")).strip()
+            ev_date = ts[:10] if len(ts) >= 10 else datetime.now().strftime("%Y-%m-%d")
+            bounce_t = str(rec.get("bounce_type") or "").strip()
+            ev_type = _normalize_ses_category(str(rec.get("event_type") or "Send"), bounce_t)
+            msg_id = str(rec.get("message_id") or "").strip()
+            recip = str(rec.get("recipient") or "").strip()
+            if not msg_id:
+                continue
+            dedup_key = hashlib.sha256(f"{msg_id}|{ev_type}|{recip}|{ts}".encode("utf-8")).hexdigest()
+            try:
+                conn.execute(
+                    f"""
+                    INSERT INTO ses_event_records
+                    (dedup_key, event_date, {', '.join(SES_REPORT_CSV_COLUMNS)})
+                    VALUES (?, ?, {', '.join('?' for _ in SES_REPORT_CSV_COLUMNS)})
+                    """,
+                    [
+                        dedup_key,
+                        ev_date,
+                        ts,
+                        ev_type,
+                        bounce_t,
+                        str(rec.get("bounce_subtype") or "").strip(),
+                        msg_id,
+                        str(rec.get("source_arn") or "").strip(),
+                        str(rec.get("sending_account_id") or default_account_id or "").strip(),
+                        str(rec.get("from_address") or "").strip(),
+                        recip,
+                        str(rec.get("subject") or "").strip(),
+                        str(rec.get("smtp_response") or "").strip(),
+                        str(rec.get("remote_mta_ip") or "").strip(),
+                        str(rec.get("reporting_mta") or "").strip(),
+                        str(rec.get("diagnostic_code") or "").strip(),
+                        str(rec.get("user_agent") or "").strip(),
+                        str(rec.get("link_url") or "").strip(),
+                        str(rec.get("region") or default_region or "us-east-1").strip(),
+                        str(rec.get("configuration_set") or "").strip(),
+                    ],
+                )
+                inserted += 1
+            except sqlite3.IntegrityError:
+                duplicates_skipped += 1
+    conn.commit()
+    conn.close()
+    return inserted, duplicates_skipped
+
+
+def _save_ses_aws_metrics_to_db(metric_rows: list[dict]) -> int:
+    if not metric_rows:
+        return 0
+    saved = 0
+    conn = sqlite3.connect(DB_PATH)
+    for m in metric_rows:
+        acct_id = str(m.get("account_id") or "")
+        reg = str(m.get("region") or "us-east-1")
+        ts = str(m.get("timestamp") or "")
+        src = str(m.get("source") or "ses_api")
+        dkey = hashlib.sha256(f"{acct_id}|{reg}|{ts}|{src}".encode("utf-8")).hexdigest()
+        conn.execute(
+            """
+            INSERT INTO ses_aws_metrics
+            (dedup_key, account_id, account_label, region, metric_date, timestamp, source,
+             sends, deliveries, bounces, transient_bounces, complaints, rejects, opens, clicks,
+             bounce_rate, complaint_rate)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(dedup_key) DO UPDATE SET
+                account_label = excluded.account_label,
+                sends = excluded.sends,
+                deliveries = excluded.deliveries,
+                bounces = excluded.bounces,
+                transient_bounces = excluded.transient_bounces,
+                complaints = excluded.complaints,
+                rejects = excluded.rejects,
+                opens = excluded.opens,
+                clicks = excluded.clicks,
+                bounce_rate = excluded.bounce_rate,
+                complaint_rate = excluded.complaint_rate
+            """,
+            (
+                dkey,
+                acct_id,
+                str(m.get("account_label") or ""),
+                reg,
+                str(m.get("metric_date") or ts[:10]),
+                ts,
+                src,
+                int(m.get("sends") or 0),
+                int(m.get("deliveries") or 0),
+                int(m.get("bounces") or 0),
+                int(m.get("transient_bounces") or 0),
+                int(m.get("complaints") or 0),
+                int(m.get("rejects") or 0),
+                int(m.get("opens") or 0),
+                int(m.get("clicks") or 0),
+                float(m.get("bounce_rate") or 0.0),
+                float(m.get("complaint_rate") or 0.0),
+            ),
+        )
+        saved += 1
+    conn.commit()
+    conn.close()
+    return saved
+
+
+def _query_ses_aws_metrics(
+    start_date: str = "",
+    end_date: str = "",
+    region_filter: str = "all",
+    account_id_filter: str = "",
+) -> list[dict]:
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    sql = "SELECT * FROM ses_aws_metrics WHERE 1=1"
+    params = []
+    if start_date:
+        sql += " AND metric_date >= ?"
+        params.append(start_date[:10])
+    if end_date:
+        sql += " AND metric_date <= ?"
+        params.append(end_date[:10])
+    if region_filter and region_filter.lower() != "all":
+        sql += " AND lower(region) = ?"
+        params.append(region_filter.strip().lower())
+    if account_id_filter:
+        sql += " AND account_id = ?"
+        params.append(account_id_filter.strip())
+    sql += " ORDER BY timestamp ASC, id ASC"
+    rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+    conn.close()
+    return rows
+
+
+def _fetch_aws_ses_account_features(acc_obj: dict, from_date: str, to_date: str, sync_s3: bool = False) -> dict:
+    ak = (acc_obj.get("access_key") or "").strip()
+    sk = (acc_obj.get("secret_key") or "").strip()
+    reg = _normalize_aws_region(acc_obj.get("region") or "us-east-1")
+    label = (acc_obj.get("label") or "SES Account").strip()
+    s3_bucket = (acc_obj.get("s3_bucket") or "").strip()
+    s3_prefix = (acc_obj.get("s3_prefix") or "").strip().lstrip("/")
+
+    if not ak or not sk:
+        return {
+            "ok": False,
+            "label": label,
+            "region": reg,
+            "account_id": (acc_obj.get("ses_original_account") or "").strip(),
+            "error": "Missing AWS Access Key ID or Secret Access Key.",
+            "warnings": [],
+            "quota": {},
+            "totals": {},
+            "metrics_rows": [],
+            "suppression_rows": [],
+            "identities_rows": [],
+            "config_sets": [],
+        }
+
+    start_dt, end_dt = _parse_date_range_utc(from_date, to_date)
+    warnings = []
+    aws_account_id = (acc_obj.get("ses_original_account") or "").strip()
+
+    try:
+        sts = boto3.client("sts", region_name=reg, aws_access_key_id=ak, aws_secret_access_key=sk)
+        aws_account_id = str(sts.get_caller_identity().get("Account") or aws_account_id).strip()
+    except Exception as exc:
+        warnings.append(f"STS GetCallerIdentity: {str(exc)[:100]}")
+
+    account_alias = (acc_obj.get("ses_original_account") or acc_obj.get("original_account_name") or "").strip()
+    if not account_alias:
+        try:
+            iam = boto3.client("iam", region_name=reg, aws_access_key_id=ak, aws_secret_access_key=sk)
+            aliases = (iam.list_account_aliases() or {}).get("AccountAliases") or []
+            if aliases and str(aliases[0]).strip():
+                account_alias = str(aliases[0]).strip()
+        except Exception:
+            pass
+
+    try:
+        ses_v2 = boto3.client("sesv2", region_name=reg, aws_access_key_id=ak, aws_secret_access_key=sk)
+        ses_v1 = boto3.client("ses", region_name=reg, aws_access_key_id=ak, aws_secret_access_key=sk)
+    except Exception as exc:
+        return {
+            "ok": False,
+            "label": label,
+            "region": reg,
+            "account_id": aws_account_id or label,
+            "error": f"Invalid AWS SES client/region ({reg}): {str(exc)[:140]}",
+            "warnings": warnings,
+            "quota": {},
+            "totals": {},
+            "metrics_rows": [],
+            "suppression_rows": [],
+            "identities_rows": [],
+            "config_sets": [],
+        }
+
+    # 1. Account Status & Quota
+    quota = {
+        "account_mode": "Unknown",
+        "sending_enabled": None,
+        "enforcement_status": "",
+        "max_24h_send": 0,
+        "sent_last_24h": 0,
+        "max_send_rate": 0,
+    }
+    try:
+        acc_info = ses_v2.get_account()
+        sq = acc_info.get("SendQuota") or {}
+        quota["account_mode"] = "Production" if acc_info.get("ProductionAccessEnabled") else "Sandbox"
+        quota["sending_enabled"] = bool(acc_info.get("SendingEnabled"))
+        quota["enforcement_status"] = str(acc_info.get("EnforcementStatus") or "")
+        quota["max_24h_send"] = float(sq.get("Max24HourSend") or 0)
+        quota["sent_last_24h"] = float(sq.get("SentLast24Hours") or 0)
+        quota["max_send_rate"] = float(sq.get("MaxSendRate") or 0)
+    except Exception as exc:
+        warnings.append(f"SESv2 GetAccount: {str(exc)[:100]}")
+        try:
+            q1 = ses_v1.get_send_quota()
+            quota["max_24h_send"] = float(q1.get("Max24HourSend") or 0)
+            quota["sent_last_24h"] = float(q1.get("SentLast24Hours") or 0)
+            quota["max_send_rate"] = float(q1.get("MaxSendRate") or 0)
+        except Exception as exc2:
+            warnings.append(f"SESv1 GetSendQuota: {str(exc2)[:100]}")
+
+    # 2. Metrics: try SESv2 VDM BatchGetMetricData, CloudWatch AWS/SES, and SESv1 GetSendStatistics
+    bucket_by_ts: dict[str, dict] = {}
+
+    def _ensure_bucket(ts_str: str, source_name: str) -> dict:
+        key = f"{source_name}|{ts_str}"
+        if key not in bucket_by_ts:
+            bucket_by_ts[key] = {
+                "account_id": aws_account_id or label,
+                "account_label": label,
+                "region": reg,
+                "metric_date": ts_str[:10],
+                "timestamp": ts_str,
+                "source": source_name,
+                "sends": 0,
+                "deliveries": 0,
+                "bounces": 0,
+                "transient_bounces": 0,
+                "complaints": 0,
+                "rejects": 0,
+                "opens": 0,
+                "clicks": 0,
+                "bounce_rate": 0.0,
+                "complaint_rate": 0.0,
+            }
+        return bucket_by_ts[key]
+
+    # 2a. SESv2 VDM BatchGetMetricData
+    vdm_has_data = False
+    try:
+        vdm_metrics = [
+            ("q_send", "SEND", "sends"),
+            ("q_deliv", "DELIVERY", "deliveries"),
+            ("q_pbounce", "PERMANENT_BOUNCE", "bounces"),
+            ("q_tbounce", "TRANSIENT_BOUNCE", "transient_bounces"),
+            ("q_comp", "COMPLAINT", "complaints"),
+            ("q_open", "OPEN", "opens"),
+            ("q_click", "CLICK", "clicks"),
+        ]
+        queries = [
+            {
+                "Id": qid,
+                "Namespace": "VDM",
+                "Metric": mname,
+                "StartDate": start_dt,
+                "EndDate": end_dt,
+            }
+            for qid, mname, _ in vdm_metrics
+        ]
+        vdm_resp = ses_v2.batch_get_metric_data(Queries=queries)
+        id_to_field = {qid: fld for qid, _, fld in vdm_metrics}
+        for res_item in vdm_resp.get("Results") or []:
+            fld = id_to_field.get(res_item.get("Id"))
+            if not fld:
+                continue
+            tss = res_item.get("Timestamps") or []
+            vals = res_item.get("Values") or []
+            for t_obj, v_num in zip(tss, vals):
+                ts_iso = t_obj.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if hasattr(t_obj, "astimezone") else str(t_obj)
+                b = _ensure_bucket(ts_iso, "sesv2_vdm")
+                b[fld] += int(round(float(v_num or 0)))
+                if int(round(float(v_num or 0))) > 0:
+                    vdm_has_data = True
+    except Exception as exc:
+        warnings.append(f"SESv2 VDM Metrics: {str(exc)[:100]}")
+
+    # 2b. CloudWatch AWS/SES Metrics
+    cw_has_data = False
+    try:
+        cw = boto3.client("cloudwatch", region_name=reg, aws_access_key_id=ak, aws_secret_access_key=sk)
+        cw_defs = [
+            ("cw_send", "Send", "Sum", "sends"),
+            ("cw_deliv", "Delivery", "Sum", "deliveries"),
+            ("cw_bounce", "Bounce", "Sum", "bounces"),
+            ("cw_comp", "Complaint", "Sum", "complaints"),
+            ("cw_rej", "Reject", "Sum", "rejects"),
+            ("cw_open", "Open", "Sum", "opens"),
+            ("cw_click", "Click", "Sum", "clicks"),
+            ("cw_brate", "Reputation.BounceRate", "Average", "bounce_rate"),
+            ("cw_crate", "Reputation.ComplaintRate", "Average", "complaint_rate"),
+        ]
+        cw_queries = [
+            {
+                "Id": cid,
+                "MetricStat": {
+                    "Metric": {"Namespace": "AWS/SES", "MetricName": mname},
+                    "Period": 86400,
+                    "Stat": stat,
+                },
+                "ReturnData": True,
+            }
+            for cid, mname, stat, _ in cw_defs
+        ]
+        cw_resp = cw.get_metric_data(
+            MetricDataQueries=cw_queries,
+            StartTime=start_dt,
+            EndTime=end_dt + timedelta(seconds=1),
+        )
+        cw_field = {cid: fld for cid, _, _, fld in cw_defs}
+        for res_item in cw_resp.get("MetricDataResults") or []:
+            fld = cw_field.get(res_item.get("Id"))
+            if not fld:
+                continue
+            for t_obj, v_num in zip(res_item.get("Timestamps") or [], res_item.get("Values") or []):
+                ts_iso = t_obj.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if hasattr(t_obj, "astimezone") else str(t_obj)
+                b = _ensure_bucket(ts_iso, "cloudwatch")
+                if fld in ("bounce_rate", "complaint_rate"):
+                    b[fld] = round(float(v_num or 0.0) * 100.0, 4)
+                else:
+                    val_int = int(round(float(v_num or 0)))
+                    b[fld] += val_int
+                    if val_int > 0:
+                        cw_has_data = True
+    except Exception as exc:
+        warnings.append(f"CloudWatch AWS/SES: {str(exc)[:100]}")
+
+    # 2c. SESv1 GetSendStatistics (always available for last 14 days at 15-min intervals)
+    try:
+        stats_resp = ses_v1.get_send_statistics()
+        for dp in stats_resp.get("SendDataPoints") or []:
+            ts_obj = dp.get("Timestamp")
+            if not ts_obj:
+                continue
+            ts_utc = ts_obj.astimezone(timezone.utc) if hasattr(ts_obj, "astimezone") else start_dt
+            if ts_utc < start_dt or ts_utc > end_dt:
+                continue
+            ts_iso = ts_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+            b = _ensure_bucket(ts_iso, "sesv1_stats")
+            b["sends"] += int(dp.get("DeliveryAttempts") or 0)
+            b["bounces"] += int(dp.get("Bounces") or 0)
+            b["complaints"] += int(dp.get("Complaints") or 0)
+            b["rejects"] += int(dp.get("Rejects") or 0)
+    except Exception as exc:
+        warnings.append(f"SESv1 GetSendStatistics: {str(exc)[:100]}")
+
+    all_metric_rows = list(bucket_by_ts.values())
+    for mr in all_metric_rows:
+        if mr["sends"] > 0 and mr["bounce_rate"] == 0.0 and (mr["bounces"] or mr["transient_bounces"]):
+            mr["bounce_rate"] = round(((mr["bounces"] + mr["transient_bounces"]) / mr["sends"]) * 100.0, 4)
+        if mr["sends"] > 0 and mr["complaint_rate"] == 0.0 and mr["complaints"]:
+            mr["complaint_rate"] = round((mr["complaints"] / mr["sends"]) * 100.0, 4)
+
+    _save_ses_aws_metrics_to_db(all_metric_rows)
+
+    # Choose preferred non-overlapping source for summary totals (VDM > CloudWatch > SESv1)
+    pref_src = "sesv2_vdm" if vdm_has_data else ("cloudwatch" if cw_has_data else "sesv1_stats")
+    pref_rows = [r for r in all_metric_rows if r["source"] == pref_src] or all_metric_rows
+    totals = {
+        "source": pref_src,
+        "sent": sum(r["sends"] for r in pref_rows),
+        "delivered": sum(r["deliveries"] for r in pref_rows),
+        "bounced": sum(r["bounces"] + r["transient_bounces"] for r in pref_rows),
+        "permanent_bounced": sum(r["bounces"] for r in pref_rows),
+        "transient_bounced": sum(r["transient_bounces"] for r in pref_rows),
+        "complaints": sum(r["complaints"] for r in pref_rows),
+        "rejected": sum(r["rejects"] for r in pref_rows),
+        "opens": sum(r["opens"] for r in pref_rows),
+        "clicks": sum(r["clicks"] for r in pref_rows),
+    }
+
+    # 3. SESv2 Account Suppression List (Bounce & Complaint recipients)
+    suppression_rows = []
+    supp_events_to_ingest = []
+    try:
+        def _collect_suppressions(use_dates: bool):
+            out = []
+            next_tok = None
+            fetched_cnt = 0
+            while fetched_cnt < 500:
+                kwargs = {
+                    "Reasons": ["BOUNCE", "COMPLAINT"],
+                    "PageSize": 100,
+                }
+                if use_dates:
+                    kwargs["StartDate"] = start_dt
+                    kwargs["EndDate"] = end_dt
+                if next_tok:
+                    kwargs["NextToken"] = next_tok
+                s_resp = ses_v2.list_suppressed_destinations(**kwargs)
+                summaries = s_resp.get("SuppressedDestinationSummaries") or []
+                for item in summaries:
+                    out.append(item)
+                    fetched_cnt += 1
+                    if fetched_cnt >= 500:
+                        break
+                next_tok = s_resp.get("NextToken")
+                if not next_tok:
+                    break
+            return out
+
+        supp_items = _collect_suppressions(use_dates=True)
+        if not supp_items:
+            supp_items = _collect_suppressions(use_dates=False)
+
+        for idx_s, item in enumerate(supp_items):
+            email_addr = str(item.get("EmailAddress") or "").strip()
+            reason = str(item.get("Reason") or "BOUNCE").strip().upper()
+            lut = item.get("LastUpdateTime")
+            ts_iso = lut.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if hasattr(lut, "astimezone") else str(lut or "")
+            msg_id = ""
+            fb_id = ""
+            if idx_s < 100 and email_addr:
+                try:
+                    det = ses_v2.get_suppressed_destination(EmailAddress=email_addr).get("SuppressedDestination") or {}
+                    attrs = det.get("Attributes") or {}
+                    msg_id = str(attrs.get("MessageId") or "").strip()
+                    fb_id = str(attrs.get("FeedbackId") or "").strip()
+                except Exception:
+                    pass
+            suppression_rows.append({
+                "last_update_time": ts_iso,
+                "account_id": aws_account_id or label,
+                "account_label": label,
+                "region": reg,
+                "email_address": email_addr,
+                "reason": reason,
+                "message_id": msg_id,
+                "feedback_id": fb_id,
+            })
+            ev_cat = "Complaint" if reason == "COMPLAINT" else "Bounce"
+            synth_msg_id = msg_id or fb_id or f"supp-{hashlib.sha1(f'{email_addr}|{reason}|{ts_iso}'.encode('utf-8')).hexdigest()[:16]}"
+            supp_events_to_ingest.append({
+                "timestamp": ts_iso or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "event_type": ev_cat,
+                "bounce_type": "Permanent" if ev_cat == "Bounce" else "",
+                "bounce_subtype": "Suppressed" if ev_cat == "Bounce" else "",
+                "message_id": synth_msg_id,
+                "sending_account_id": aws_account_id,
+                "recipient": email_addr,
+                "diagnostic_code": f"AWS SES Suppression ({reason})" + (f" FeedbackId={fb_id}" if fb_id else ""),
+                "region": reg,
+            })
+        if supp_events_to_ingest:
+            _ingest_ses_records_to_db(supp_events_to_ingest, default_region=reg, default_account_id=aws_account_id)
+    except Exception as exc:
+        warnings.append(f"SESv2 Suppression List: {str(exc)[:100]}")
+
+    # 4. SESv2 Email Identities & SESv1 Fallback + Quota
+    identities_rows = []
+    try:
+        id_resp = ses_v2.list_email_identities(PageSize=100)
+        for id_item in (id_resp.get("EmailIdentities") or [])[:100]:
+            iname = str(id_item.get("IdentityName") or "")
+            itype = str(id_item.get("IdentityType") or "")
+            is_send = bool(id_item.get("SendingEnabled"))
+            vstatus = str(id_item.get("VerificationStatus") or "")
+            dkim_st = ""
+            mf_dom = ""
+            cfg_name = ""
+            try:
+                det = ses_v2.get_email_identity(EmailIdentity=iname)
+                dkim_st = str((det.get("DkimAttributes") or {}).get("Status") or "")
+                mf_dom = str((det.get("MailFromAttributes") or {}).get("MailFromDomain") or "")
+                cfg_name = str(det.get("ConfigurationSetName") or "")
+                vstatus = str(det.get("VerificationStatus") or vstatus)
+            except Exception:
+                pass
+            identities_rows.append({
+                "account_id": aws_account_id or label,
+                "account_label": label,
+                "region": reg,
+                "identity": iname,
+                "identity_type": itype,
+                "sending_enabled": str(is_send),
+                "verification_status": vstatus,
+                "dkim_status": dkim_st,
+                "mail_from_domain": mf_dom,
+                "configuration_set": cfg_name,
+                "account_mode": quota.get("account_mode", ""),
+                "max_24h_send": quota.get("max_24h_send", 0),
+                "sent_last_24h": quota.get("sent_last_24h", 0),
+                "max_send_rate": quota.get("max_send_rate", 0),
+            })
+    except Exception as exc:
+        warnings.append(f"SESv2 Identities: {str(exc)[:100]}")
+
+    if not identities_rows:
+        try:
+            v1_ids = (ses_v1.list_identities(MaxItems=100).get("Identities") or [])[:100]
+            if v1_ids:
+                ver_attrs = ses_v1.get_identity_verification_attributes(Identities=v1_ids).get("VerificationAttributes") or {}
+                dkim_attrs = ses_v1.get_identity_dkim_attributes(Identities=v1_ids).get("DkimAttributes") or {}
+                for iname in v1_ids:
+                    va = ver_attrs.get(iname) or {}
+                    da = dkim_attrs.get(iname) or {}
+                    identities_rows.append({
+                        "account_id": aws_account_id or label,
+                        "account_label": label,
+                        "region": reg,
+                        "identity": iname,
+                        "identity_type": "EMAIL_ADDRESS" if "@" in iname else "DOMAIN",
+                        "sending_enabled": str(quota.get("sending_enabled")),
+                        "verification_status": str(va.get("VerificationStatus") or ""),
+                        "dkim_status": str(da.get("DkimVerificationStatus") or ""),
+                        "mail_from_domain": "",
+                        "configuration_set": "",
+                        "account_mode": quota.get("account_mode", ""),
+                        "max_24h_send": quota.get("max_24h_send", 0),
+                        "sent_last_24h": quota.get("sent_last_24h", 0),
+                        "max_send_rate": quota.get("max_send_rate", 0),
+                    })
+        except Exception as exc:
+            warnings.append(f"SESv1 Identities: {str(exc)[:100]}")
+
+    if not identities_rows:
+        identities_rows.append({
+            "account_id": aws_account_id or label,
+            "account_label": label,
+            "region": reg,
+            "identity": "(Account Quota Summary)",
+            "identity_type": "ACCOUNT",
+            "sending_enabled": str(quota.get("sending_enabled")),
+            "verification_status": quota.get("enforcement_status") or "",
+            "dkim_status": "",
+            "mail_from_domain": "",
+            "configuration_set": "",
+            "account_mode": quota.get("account_mode", ""),
+            "max_24h_send": quota.get("max_24h_send", 0),
+            "sent_last_24h": quota.get("sent_last_24h", 0),
+            "max_send_rate": quota.get("max_send_rate", 0),
+        })
+
+    config_sets = []
+    try:
+        cs_resp = ses_v2.list_configuration_sets(PageSize=50)
+        for cs_name in (cs_resp.get("ConfigurationSets") or [])[:25]:
+            dests = []
+            try:
+                ed = ses_v2.get_configuration_set_event_destinations(ConfigurationSetName=cs_name)
+                dests = [d.get("Name") for d in (ed.get("EventDestinations") or []) if d.get("Enabled", True)]
+            except Exception:
+                pass
+            config_sets.append({"name": cs_name, "destinations": dests})
+    except Exception as exc:
+        warnings.append(f"SESv2 ConfigSets: {str(exc)[:100]}")
+
+    # 5. Live SESv2 VDM Message Insights CSV Export (Exact 21-column AWS SES dashboard export)
+    vdm_rows, vdm_warns = _fetch_sesv2_message_insights_export(
+        ses_v2=ses_v2,
+        reg=reg,
+        label=label,
+        aws_account_id=aws_account_id or label,
+        start_dt=start_dt,
+        end_dt=end_dt,
+    )
+    if vdm_warns:
+        warnings.extend(vdm_warns)
+
+    # 6. Optional S3 Raw SES Event Log Pull (for Firehose/SNS->S3 full 18-col logs)
+    s3_ingested = 0
+    if sync_s3 and s3_bucket:
+        try:
+            s3 = boto3.client("s3", region_name=reg, aws_access_key_id=ak, aws_secret_access_key=sk)
+            paginator = s3.get_paginator("list_objects_v2")
+            list_kwargs = {"Bucket": s3_bucket}
+            if s3_prefix:
+                list_kwargs["Prefix"] = s3_prefix
+            s3_recs = []
+            objs_checked = 0
+            for page in paginator.paginate(**list_kwargs):
+                for obj in page.get("Contents") or []:
+                    lm = obj.get("LastModified")
+                    if lm and hasattr(lm, "astimezone"):
+                        lm_u = lm.astimezone(timezone.utc)
+                        if lm_u < (start_dt - timedelta(days=1)) or lm_u > (end_dt + timedelta(days=1)):
+                            continue
+                    key = obj.get("Key") or ""
+                    if not key or key.endswith("/"):
+                        continue
+                    objs_checked += 1
+                    if objs_checked > 50:
+                        break
+                    body_bytes = s3.get_object(Bucket=s3_bucket, Key=key)["Body"].read()
+                    if key.endswith(".gz"):
+                        body_bytes = gzip.decompress(body_bytes)
+                    text = body_bytes.decode("utf-8", errors="ignore")
+                    for line in text.splitlines():
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            parsed = json.loads(line)
+                            if isinstance(parsed, list):
+                                s3_recs.extend(parsed)
+                            elif isinstance(parsed, dict):
+                                s3_recs.append(parsed)
+                        except Exception:
+                            continue
+                if objs_checked > 50:
+                    break
+            if s3_recs:
+                ins, _ = _ingest_ses_records_to_db(s3_recs, default_region=reg, default_account_id=aws_account_id)
+                s3_ingested = ins
+        except Exception as exc:
+            warnings.append(f"S3 Event Logs ({s3_bucket}): {str(exc)[:100]}")
+
+    return {
+        "ok": True,
+        "label": label,
+        "account_id": aws_account_id or label,
+        "account_alias": account_alias or aws_account_id or label,
+        "region": reg,
+        "quota": quota,
+        "totals": totals,
+        "metrics_rows": all_metric_rows,
+        "suppression_rows": suppression_rows,
+        "identities_rows": identities_rows,
+        "config_sets": config_sets,
+        "suppression_count": len(suppression_rows),
+        "identities_count": len(identities_rows),
+        "metrics_points": len(all_metric_rows),
+        "vdm_rows": vdm_rows,
+        "vdm_count": len(vdm_rows),
+        "s3_ingested": s3_ingested,
+        "warnings": warnings,
+    }
+
+
+def _get_ses_email_settings_from_db() -> dict:
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT * FROM ses_email_settings WHERE id = 1").fetchone()
+    conn.close()
+    if row:
+        d = dict(row)
+        return {
+            "mode": str(d.get("mode") or "auto"),
+            "from_email": str(d.get("from_email") or "").strip(),
+            "smtp_host": str(d.get("smtp_host") or "").strip(),
+            "smtp_port": int(d.get("smtp_port") or 587),
+            "smtp_user": str(d.get("smtp_user") or "").strip(),
+            "smtp_pass": str(d.get("smtp_pass") or ""),
+            "use_ssl": bool(d.get("use_ssl")),
+            "updated_at": str(d.get("updated_at") or ""),
+        }
+    return {
+        "mode": "auto",
+        "from_email": "",
+        "smtp_host": "",
+        "smtp_port": 587,
+        "smtp_user": "",
+        "smtp_pass": "",
+        "use_ssl": False,
+        "updated_at": "",
+    }
+
+
+def _discover_ses_verified_sender_emails(ak: str, sk: str, reg: str) -> list[str]:
+    """Find verified EMAIL_ADDRESS or reports@<verified_domain> senders on an AWS SES account."""
+    email_senders = []
+    domain_senders = []
+    try:
+        ses_v2 = boto3.client("sesv2", region_name=reg, aws_access_key_id=ak, aws_secret_access_key=sk)
+        resp = ses_v2.list_email_identities(PageSize=100) or {}
+        for item in resp.get("EmailIdentities") or []:
+            ident_name = str(item.get("IdentityName") or "").strip()
+            ident_type = str(item.get("IdentityType") or "").upper()
+            v_status = str(item.get("VerificationStatus") or "").upper()
+            sending_ok = item.get("SendingEnabled")
+            is_verified = (v_status == "SUCCESS") or (sending_ok is True)
+            if not ident_name or not is_verified:
+                continue
+            if ident_type == "EMAIL_ADDRESS" or "@" in ident_name:
+                email_senders.append(ident_name)
+            elif ident_type == "DOMAIN" or "." in ident_name:
+                domain_senders.append(f"reports@{ident_name.lstrip('*.')}")
+    except Exception:
+        pass
+
+    if not email_senders and not domain_senders:
+        try:
+            ses_v1 = boto3.client("ses", region_name=reg, aws_access_key_id=ak, aws_secret_access_key=sk)
+            for addr in (ses_v1.list_verified_email_addresses() or {}).get("VerifiedEmailAddresses") or []:
+                if addr and "@" in str(addr):
+                    email_senders.append(str(addr).strip())
+            all_ids = (ses_v1.list_identities(MaxItems=100) or {}).get("Identities") or []
+            if all_ids:
+                attrs = (ses_v1.get_identity_verification_attributes(Identities=all_ids[:100]) or {}).get("VerificationAttributes") or {}
+                for id_name in all_ids:
+                    if str((attrs.get(id_name) or {}).get("VerificationStatus") or "").lower() == "success":
+                        if "@" in id_name:
+                            email_senders.append(id_name)
+                        elif "." in id_name:
+                            domain_senders.append(f"reports@{id_name.lstrip('*.')}")
+        except Exception:
+            pass
+
+    seen = set()
+    ordered = []
+    for s in email_senders + domain_senders:
+        sl = s.lower()
+        if sl not in seen:
+            seen.add(sl)
+            ordered.append(s)
+    return ordered[:6]
+
+
+def _deliver_report_email(
+    recipients: list[str],
+    subject: str,
+    body_text: str,
+    attachments: list[tuple[str, bytes]],
+    ses_accounts: Optional[list[dict]] = None,
+    from_email_override: str = "",
+) -> Tuple[bool, str]:
+    import smtplib
+    from email.message import EmailMessage
+
+    clean_recips = [r.strip() for r in recipients if r and "@" in r.strip()]
+    if not clean_recips:
+        return False, "No valid recipient email address provided."
+
+    db_cfg = _get_ses_email_settings_from_db()
+    mode = str(db_cfg.get("mode") or "auto").lower()
+    if mode not in ("auto", "aws_ses", "smtp"):
+        mode = "auto"
+
+    smtp_host = (db_cfg.get("smtp_host") or os.environ.get("SES_REPORT_SMTP_HOST", "") or os.environ.get("SMTP_HOST", "")).strip()
+    smtp_port = int(db_cfg.get("smtp_port") or os.environ.get("SES_REPORT_SMTP_PORT", os.environ.get("SMTP_PORT", "587")) or "587")
+    smtp_user = (db_cfg.get("smtp_user") or os.environ.get("SES_REPORT_SMTP_USER", os.environ.get("SMTP_USER", ""))).strip()
+    smtp_pass = (db_cfg.get("smtp_pass") or os.environ.get("SES_REPORT_SMTP_PASS", os.environ.get("SMTP_PASS", ""))).strip()
+    use_ssl = bool(db_cfg.get("use_ssl")) or smtp_port == 465
+    cfg_from = (
+        (from_email_override or "").strip()
+        or db_cfg.get("from_email")
+        or os.environ.get("SES_REPORT_FROM_EMAIL", "").strip()
+        or smtp_user
+    )
+
+    def _build_mime(from_addr: str) -> EmailMessage:
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = from_addr
+        msg["To"] = ", ".join(clean_recips)
+        msg.set_content(body_text)
+        for fname, raw_bytes in attachments:
+            msg.add_attachment(
+                raw_bytes,
+                maintype="application",
+                subtype="octet-stream",
+                filename=fname,
+            )
+        return msg
+
+    smtp_err = ""
+    if mode in ("smtp", "auto") and smtp_host:
+        try:
+            msg = _build_mime(cfg_from or "reports@operations-control-center.local")
+            if use_ssl:
+                with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=20) as server:
+                    server.ehlo()
+                    if smtp_user and smtp_pass:
+                        server.login(smtp_user, smtp_pass)
+                    server.send_message(msg)
+            else:
+                with smtplib.SMTP(smtp_host, smtp_port, timeout=20) as server:
+                    server.ehlo()
+                    if smtp_port != 25:
+                        try:
+                            server.starttls()
+                            server.ehlo()
+                        except Exception:
+                            pass
+                    if smtp_user and smtp_pass:
+                        server.login(smtp_user, smtp_pass)
+                    server.send_message(msg)
+            return True, f"Sent via SMTP ({smtp_host}) to {', '.join(clean_recips)}"
+        except Exception as exc:
+            smtp_err = f"SMTP failed ({smtp_host}:{smtp_port}): {str(exc)[:180]}"
+            if mode == "smtp":
+                return False, smtp_err
+
+    ses_errors = []
+    valid_accounts = [
+        a for a in (ses_accounts or [])
+        if isinstance(a, dict) and (a.get("access_key") or "").strip() and (a.get("secret_key") or "").strip()
+    ]
+    if mode in ("aws_ses", "auto") and valid_accounts:
+        for acc in valid_accounts:
+            ak = (acc.get("access_key") or "").strip()
+            sk = (acc.get("secret_key") or "").strip()
+            reg = _normalize_aws_region(acc.get("region") or "us-east-1")
+            lbl = (acc.get("label") or reg).strip()
+
+            cand_senders = [cfg_from] if (cfg_from and "@" in cfg_from) else _discover_ses_verified_sender_emails(ak, sk, reg)
+            if not cand_senders:
+                ses_errors.append(f"{lbl} ({reg}): No verified From email or domain found in SES.")
+                continue
+
+            for sender_addr in cand_senders:
+                msg = _build_mime(sender_addr)
+                raw_bytes = msg.as_bytes()
+                try:
+                    ses_v2 = boto3.client("sesv2", region_name=reg, aws_access_key_id=ak, aws_secret_access_key=sk)
+                    ses_v2.send_email(
+                        FromEmailAddress=sender_addr,
+                        Destination={"ToAddresses": clean_recips},
+                        Content={"Raw": {"Data": raw_bytes}},
+                    )
+                    return True, f"Sent via AWS SES ({sender_addr} • {lbl}/{reg}) to {', '.join(clean_recips)}"
+                except Exception as exc_v2:
+                    try:
+                        ses_v1 = boto3.client("ses", region_name=reg, aws_access_key_id=ak, aws_secret_access_key=sk)
+                        ses_v1.send_raw_email(
+                            Source=sender_addr,
+                            Destinations=clean_recips,
+                            RawMessage={"Data": raw_bytes},
+                        )
+                        return True, f"Sent via AWS SES ({sender_addr} • {lbl}/{reg}) to {', '.join(clean_recips)}"
+                    except Exception as exc_v1:
+                        ses_errors.append(f"{lbl} ({sender_addr}): {str(exc_v1 or exc_v2)[:150]}")
+
+    if smtp_err:
+        return False, smtp_err
+    if ses_errors:
+        return False, f"AWS SES email failed: {' | '.join(ses_errors[:2])}. You can also configure SMTP under Mail Setup."
+    return False, "No email sender configured. Select an AWS SES account above OR click 'Mail Setup' in the report bar to save SMTP credentials."
+
+
+def _build_metric_fallback_event_rows(
+    metric_rows: list[dict],
+    categories: list[str],
+    region_fallback: str = "us-east-1",
+    account_id_fallback: str = "",
+) -> list[dict]:
+    allowed = {_normalize_ses_category(c) for c in (categories or SES_ALL_CATEGORIES)}
+    out = []
+    field_map = [
+        ("sends", "Send", "", ""),
+        ("deliveries", "Delivery", "", ""),
+        ("bounces", "Bounce", "Permanent", "General"),
+        ("transient_bounces", "Transient Bounce", "Transient", "General"),
+        ("complaints", "Complaint", "", ""),
+        ("rejects", "Reject", "", ""),
+        ("opens", "Open", "", ""),
+        ("clicks", "Click", "", ""),
+    ]
+    for m in metric_rows:
+        ts = str(m.get("timestamp") or "")
+        src = str(m.get("source") or "ses_api")
+        reg = str(m.get("region") or region_fallback)
+        acct_id = str(m.get("account_id") or account_id_fallback or "")
+        lbl = str(m.get("account_label") or acct_id or "AWS SES")
+        for fld, cat_name, bt, bst in field_map:
+            if cat_name not in allowed:
+                continue
+            cnt = int(m.get(fld) or 0)
+            if cnt <= 0:
+                continue
+            out.append({
+                "timestamp": ts,
+                "event_type": cat_name,
+                "bounce_type": bt,
+                "bounce_subtype": bst,
+                "message_id": f"aws-{src}-{ts[:10]}-{cat_name.lower().replace(' ', '_')}",
+                "source_arn": "",
+                "sending_account_id": acct_id,
+                "from_address": lbl,
+                "recipient": f"(AWS SES Aggregate: {cnt} events)",
+                "subject": f"AWS SES {cat_name} Summary ({cnt})",
+                "smtp_response": "",
+                "remote_mta_ip": "",
+                "reporting_mta": src,
+                "diagnostic_code": f"Synced from {src}: {cnt} {cat_name} event(s)",
+                "user_agent": "",
+                "link_url": "",
+                "region": reg,
+                "configuration_set": "",
+            })
+    return out
+
+
+_SES_GEN_LOCK = threading.Lock()
+_SES_INFLIGHT_SIGS: set[str] = set()
+
+
+def _execute_single_account_report(
+    acc_obj: dict,
+    from_date: str,
+    to_date: str,
+    categories: list[str],
+    dashboard_account_name: str,
+    email_filter: str = "",
+    message_id_filter: str = "",
+    allow_duplicate: bool = False,
+    report_scope: str = "events",
+    sync_aws: bool = True,
+    prefetched_aws_sync: Optional[dict] = None,
+) -> dict:
+    label = (acc_obj.get("label") or "SES Account").strip()
+    region = _normalize_aws_region(acc_obj.get("region") or "us-east-1")
+    scope = (report_scope or "events").strip().lower()
+    if scope not in ("vdm_insights", "events", "send_stats", "suppression", "identities", "all_bundle"):
+        scope = "events"
+
+    aws_sync_res = prefetched_aws_sync
+    if aws_sync_res is None and sync_aws and (acc_obj.get("access_key") or "").strip() and (acc_obj.get("secret_key") or "").strip():
+        aws_sync_res = _fetch_aws_ses_account_features(
+            acc_obj,
+            from_date=from_date,
+            to_date=to_date,
+            sync_s3=bool((acc_obj.get("s3_bucket") or "").strip()),
+        )
+    if aws_sync_res and not acc_obj.get("ses_original_account"):
+        resolved_alias = (aws_sync_res.get("account_alias") or aws_sync_res.get("account_id") or "").strip()
+        if resolved_alias:
+            acc_obj = {**acc_obj, "ses_original_account": resolved_alias}
+
+    orig_acct = _resolve_ses_original_account_name(acc_obj)
+    dash_acct = (dashboard_account_name or DEFAULT_ADMIN_USER.get("display_name") or "Super_Admin").strip()
+    cat_list = categories if categories else list(SES_ALL_CATEGORIES)
+
+    if scope == "vdm_insights":
+        report_type_tag = "SES_Message_Insights"
+    elif scope == "send_stats":
+        report_type_tag = "SES_Send_Statistics"
+    elif scope == "suppression":
+        report_type_tag = "SES_Suppression_List"
+    elif scope == "identities":
+        report_type_tag = "SES_Identities_Quota"
+    else:
+        report_type_tag = "All_Events" if len(cat_list) == len(SES_ALL_CATEGORIES) else "_".join(
+            _sanitize_file_token(c, "Ev") for c in cat_list[:3]
+        )
+
+    gen_date_str = _format_ses_report_date_token()
+    filename = _build_ses_report_filename(label, orig_acct, gen_date_str, "csv")
+
+    dedup_sig = hashlib.sha256(
+        f"{scope}|{orig_acct}|{region}|{from_date}|{to_date}|{'|'.join(sorted(cat_list))}|{email_filter}|{message_id_filter}".encode("utf-8")
+    ).hexdigest()
+
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    existing = conn.execute(
+        "SELECT * FROM ses_generated_reports WHERE dedup_signature = ? ORDER BY id DESC LIMIT 1",
+        (dedup_sig,),
+    ).fetchone()
+    if existing and not allow_duplicate:
+        # Update the existing row in-place with latest live data (never pile up duplicate rows)
+        if existing["status"] == "In Progress":
+            conn.close()
+            return {
+                "id": existing["id"],
+                "ses_account_label": existing["ses_account_label"],
+                "ses_original_account": existing["ses_original_account"],
+                "dashboard_account_name": existing["dashboard_account_name"],
+                "region": existing["region"],
+                "from_date": existing["from_date"],
+                "to_date": existing["to_date"],
+                "report_type": existing["report_type"],
+                "filename": existing["filename"],
+                "record_count": existing["record_count"],
+                "status": existing["status"],
+                "error_message": existing["error_message"] or "Report generation already in progress.",
+                "duplicate_prevented": True,
+            }
+
+    now_ts = datetime.now().strftime("%Y-%m-%d %I:%M:%S %p")
+    if existing and not allow_duplicate:
+        report_id = int(existing["id"])
+        conn.execute(
+            """
+            UPDATE ses_generated_reports
+            SET created_at = ?, ses_account_label = ?, ses_original_account = ?,
+                dashboard_account_name = ?, region = ?, filename = ?, status = 'In Progress', error_message = ''
+            WHERE id = ?
+            """,
+            (now_ts, label, orig_acct, dash_acct, region, filename, report_id),
+        )
+        conn.commit()
+    else:
+        sig_to_store = f"{dedup_sig}:{secrets.token_hex(4)}" if (allow_duplicate or existing) else dedup_sig
+        cur = conn.execute(
+            """
+            INSERT INTO ses_generated_reports
+            (created_at, dedup_signature, ses_account_label, ses_original_account, dashboard_account_name,
+             region, from_date, to_date, report_type, categories_json, filename, csv_content, record_count, status, error_message)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, 'In Progress', '')
+            """,
+            (
+                now_ts,
+                sig_to_store,
+                label,
+                orig_acct,
+                dash_acct,
+                region,
+                from_date,
+                to_date,
+                report_type_tag,
+                json.dumps(cat_list),
+                filename,
+            ),
+        )
+        report_id = cur.lastrowid
+        conn.commit()
+
+    try:
+        info_note = ""
+        if scope == "vdm_insights":
+            raw_acct_id = (aws_sync_res or {}).get("account_id") or ""
+            vdm_filtered = _query_vdm_insights(
+                start_date=from_date,
+                end_date=to_date,
+                categories=cat_list,
+                email_filter=email_filter,
+                message_id_filter=message_id_filter,
+                region_filter=region,
+                account_id_filter=raw_acct_id,
+            )
+            if not vdm_filtered and (aws_sync_res or {}).get("vdm_rows"):
+                cand = list(aws_sync_res["vdm_rows"])
+                if email_filter:
+                    ef = email_filter.lower()
+                    cand = [
+                        r for r in cand
+                        if ef in str(r.get("destination") or "").lower()
+                        or ef in str(r.get("fromaddress") or "").lower()
+                    ]
+                if message_id_filter:
+                    mf = message_id_filter.lower()
+                    cand = [r for r in cand if mf in str(r.get("messageid") or "").lower()]
+                vdm_filtered = _filter_vdm_insights_rows_by_categories(cand, cat_list)
+            row_count = len(vdm_filtered)
+            csv_body = _build_vdm_insights_csv(vdm_filtered)
+        elif scope == "send_stats":
+            raw_acct_id = (aws_sync_res or {}).get("account_id") or ""
+            metric_rows = (aws_sync_res or {}).get("metrics_rows") or _query_ses_aws_metrics(
+                start_date=from_date,
+                end_date=to_date,
+                region_filter=region,
+                account_id_filter=raw_acct_id,
+            )
+            stats_csv_rows = [
+                {
+                    "date": r.get("metric_date") or str(r.get("timestamp") or "")[:10],
+                    "timestamp": r.get("timestamp") or "",
+                    "account_id": r.get("account_id") or raw_acct_id or orig_acct,
+                    "account_label": r.get("account_label") or label,
+                    "region": r.get("region") or region,
+                    "source": r.get("source") or "ses_api",
+                    "send": r.get("sends") or 0,
+                    "delivery": r.get("deliveries") or 0,
+                    "bounce": r.get("bounces") or 0,
+                    "transient_bounce": r.get("transient_bounces") or 0,
+                    "complaint": r.get("complaints") or 0,
+                    "reject": r.get("rejects") or 0,
+                    "open": r.get("opens") or 0,
+                    "click": r.get("clicks") or 0,
+                    "bounce_rate_pct": r.get("bounce_rate") or 0.0,
+                    "complaint_rate_pct": r.get("complaint_rate") or 0.0,
+                }
+                for r in metric_rows
+            ]
+            row_count = len(stats_csv_rows)
+            csv_body = _build_csv_from_columns(stats_csv_rows, SES_STATS_CSV_COLUMNS)
+        elif scope == "suppression":
+            supp_rows = (aws_sync_res or {}).get("suppression_rows")
+            if supp_rows is None:
+                ev_supp = _query_ses_events(
+                    start_date=from_date,
+                    end_date=to_date,
+                    categories=["Bounce", "Complaint"],
+                    email_filter=email_filter,
+                    message_id_filter=message_id_filter,
+                    region_filter=region,
+                )
+                supp_rows = [
+                    {
+                        "last_update_time": r.get("timestamp") or "",
+                        "account_id": r.get("sending_account_id") or orig_acct,
+                        "account_label": label,
+                        "region": r.get("region") or region,
+                        "email_address": r.get("recipient") or "",
+                        "reason": "COMPLAINT" if r.get("event_type") == "Complaint" else "BOUNCE",
+                        "message_id": r.get("message_id") or "",
+                        "feedback_id": r.get("diagnostic_code") or "",
+                    }
+                    for r in ev_supp
+                ]
+            if email_filter:
+                ef = email_filter.lower()
+                supp_rows = [r for r in supp_rows if ef in (r.get("email_address") or "").lower()]
+            row_count = len(supp_rows)
+            csv_body = _build_csv_from_columns(supp_rows, SES_SUPPRESSION_CSV_COLUMNS)
+        elif scope == "identities":
+            id_rows = (aws_sync_res or {}).get("identities_rows") or []
+            if not id_rows and aws_sync_res and aws_sync_res.get("quota"):
+                q = aws_sync_res["quota"]
+                id_rows = [{
+                    "account_id": aws_sync_res.get("account_id") or orig_acct,
+                    "account_label": label,
+                    "region": region,
+                    "identity": "(Account Quota Summary)",
+                    "identity_type": "ACCOUNT",
+                    "sending_enabled": str(q.get("sending_enabled")),
+                    "verification_status": q.get("enforcement_status") or "",
+                    "dkim_status": "",
+                    "mail_from_domain": "",
+                    "configuration_set": "",
+                    "account_mode": q.get("account_mode") or "",
+                    "max_24h_send": q.get("max_24h_send") or 0,
+                    "sent_last_24h": q.get("sent_last_24h") or 0,
+                    "max_send_rate": q.get("max_send_rate") or 0,
+                }]
+            row_count = len(id_rows)
+            csv_body = _build_csv_from_columns(id_rows, SES_IDENTITIES_CSV_COLUMNS)
+        else:
+            rows = _query_ses_events(
+                start_date=from_date,
+                end_date=to_date,
+                categories=cat_list,
+                email_filter=email_filter,
+                message_id_filter=message_id_filter,
+                region_filter="all",
+            )
+            acct_num = (aws_sync_res or {}).get("account_id") or ""
+            filtered_rows = [
+                r for r in rows
+                if (not r.get("region") or str(r.get("region")).strip().lower() == region.lower() or not acc_obj.get("access_key"))
+                and (not acct_num or not r.get("sending_account_id") or str(r.get("sending_account_id")).strip() == acct_num)
+            ]
+            if not email_filter and not message_id_filter:
+                present_cats = {r.get("event_type") for r in filtered_rows}
+                missing_cats = [c for c in cat_list if _normalize_ses_category(c) not in present_cats]
+                if missing_cats:
+                    m_rows = (aws_sync_res or {}).get("metrics_rows") or _query_ses_aws_metrics(
+                        start_date=from_date,
+                        end_date=to_date,
+                        region_filter=region,
+                        account_id_filter=acct_num,
+                    )
+                    if m_rows:
+                        extra_rows = _build_metric_fallback_event_rows(
+                            m_rows,
+                            categories=missing_cats,
+                            region_fallback=region,
+                            account_id_fallback=acct_num or orig_acct,
+                        )
+                        if extra_rows:
+                            filtered_rows.extend(extra_rows)
+                            info_note = "Includes AWS SES synced aggregate event counts (configure S3/SNS logs for per-recipient message rows)."
+            row_count = len(filtered_rows)
+            csv_body = _build_exact_ses_csv(filtered_rows)
+
+        if aws_sync_res and aws_sync_res.get("error") and not info_note:
+            info_note = str(aws_sync_res["error"])[:220]
+        elif aws_sync_res and aws_sync_res.get("warnings") and not info_note:
+            info_note = " | ".join(aws_sync_res["warnings"][:2])[:220]
+
+        conn.execute(
+            """
+            UPDATE ses_generated_reports
+            SET csv_content = ?, record_count = ?, status = 'Success', error_message = ?
+            WHERE id = ?
+            """,
+            (csv_body, row_count, info_note, report_id),
+        )
+        conn.commit()
+        conn.close()
+        return {
+            "id": report_id,
+            "ses_account_label": label,
+            "ses_original_account": orig_acct,
+            "dashboard_account_name": dash_acct,
+            "region": region,
+            "from_date": from_date,
+            "to_date": to_date,
+            "report_type": report_type_tag,
+            "filename": filename,
+            "record_count": row_count,
+            "status": "Success",
+            "error_message": info_note,
+            "duplicate_prevented": False,
+        }
+    except Exception as exc:
+        err_str = str(exc)[:220]
+        conn.execute(
+            """
+            UPDATE ses_generated_reports
+            SET status = 'Failed', error_message = ?
+            WHERE id = ?
+            """,
+            (err_str, report_id),
+        )
+        conn.commit()
+        conn.close()
+        return {
+            "id": report_id,
+            "ses_account_label": label,
+            "ses_original_account": orig_acct,
+            "dashboard_account_name": dash_acct,
+            "region": region,
+            "from_date": from_date,
+            "to_date": to_date,
+            "report_type": report_type_tag,
+            "filename": filename,
+            "record_count": 0,
+            "status": "Failed",
+            "error_message": err_str,
+            "duplicate_prevented": False,
+        }
+
+
+def _fetch_generated_reports_and_schedules(limit: int = 100) -> Tuple[list[dict], list[dict]]:
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    rep_rows = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT id, created_at, ses_account_label, ses_original_account, dashboard_account_name,
+                   region, from_date, to_date, report_type, categories_json, filename,
+                   record_count, status, error_message
+            FROM ses_generated_reports
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    ]
+    sched_rows = [
+        dict(s)
+        for s in conn.execute("SELECT * FROM ses_report_schedules ORDER BY id DESC LIMIT 50").fetchall()
+    ]
+    conn.close()
+    return rep_rows, sched_rows
+
+
+@app.post("/api/ses-reports/sync-aws")
+async def ses_reports_sync_aws(request: Request):
+    try:
+        data = await request.json()
+        accounts = data.get("accounts") if isinstance(data.get("accounts"), list) else []
+        if not accounts:
+            accounts = [{
+                "label": data.get("ses_account_label") or "SES Account",
+                "ses_original_account": data.get("ses_original_account") or "",
+                "access_key": data.get("aws_access_key") or "",
+                "secret_key": data.get("aws_secret_key") or "",
+                "region": data.get("aws_region") or data.get("region") or "us-east-1",
+                "s3_bucket": data.get("s3_bucket") or "",
+                "s3_prefix": data.get("s3_prefix") or "",
+            }]
+
+        from_date = (data.get("from_date") or data.get("start_date") or datetime.now().strftime("%Y-%m-%d")).strip()[:10]
+        to_date = (data.get("to_date") or data.get("end_date") or from_date).strip()[:10]
+        sync_s3 = bool(data.get("sync_s3", True))
+
+        synced = []
+        for acc in accounts:
+            if not isinstance(acc, dict):
+                continue
+            res = await asyncio.to_thread(
+                _fetch_aws_ses_account_features,
+                acc,
+                from_date,
+                to_date,
+                sync_s3,
+            )
+            synced.append({
+                "ok": res.get("ok"),
+                "label": res.get("label"),
+                "account_id": res.get("account_id"),
+                "region": res.get("region"),
+                "quota": res.get("quota") or {},
+                "totals": res.get("totals") or {},
+                "suppression_count": res.get("suppression_count", 0),
+                "identities_count": res.get("identities_count", 0),
+                "identities": res.get("identities_rows") or [],
+                "config_sets": res.get("config_sets") or [],
+                "metrics_points": res.get("metrics_points", 0),
+                "vdm_count": res.get("vdm_count", 0),
+                "s3_ingested": res.get("s3_ingested", 0),
+                "warnings": res.get("warnings") or [],
+                "error": res.get("error") or "",
+            })
+
+        return {"ok": True, "accounts": synced}
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"AWS SES sync failed: {exc}"}, status_code=500)
+
+
+@app.post("/api/ses-reports/ingest")
+async def ses_reports_ingest(request: Request):
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"Invalid JSON: {exc}"}, status_code=400)
+
+    records = []
+    vdm_csv_rows = []
+    if isinstance(payload, dict):
+        if isinstance(payload.get("records"), list):
+            records = payload["records"]
+        elif isinstance(payload.get("raw_json"), str) and payload["raw_json"].strip():
+            raw_txt = payload["raw_json"].strip()
+            first_line = raw_txt.splitlines()[0].lower() if raw_txt.splitlines() else ""
+            if "messageid" in first_line and "sendtimestamp" in first_line and not raw_txt.lstrip().startswith(("{", "[")):
+                for row in csv.DictReader(io.StringIO(raw_txt)):
+                    if isinstance(row, dict):
+                        vdm_csv_rows.append(row)
+            else:
+                try:
+                    parsed = json.loads(raw_txt)
+                    records = parsed if isinstance(parsed, list) else [parsed]
+                except Exception:
+                    for ln in raw_txt.splitlines():
+                        ln = ln.strip()
+                        if ln:
+                            try:
+                                records.append(json.loads(ln))
+                            except Exception:
+                                pass
+        elif "mail" in payload or "Message" in payload or "Records" in payload:
+            records = [payload]
+    elif isinstance(payload, list):
+        records = payload
+
+    if vdm_csv_rows:
+        inserted, updated = _save_vdm_insights_rows_to_db(vdm_csv_rows)
+        return {
+            "ok": True,
+            "inserted": inserted,
+            "duplicates_skipped": updated,
+            "format": "vdm_insights_csv",
+        }
+
+    if not records:
+        return JSONResponse({"ok": False, "error": "Provide a non-empty JSON/SNS payload or 21-column AWS SES Message Insights CSV."}, status_code=400)
+
+    inserted, duplicates_skipped = _ingest_ses_records_to_db(records)
+    return {
+        "ok": True,
+        "inserted": inserted,
+        "duplicates_skipped": duplicates_skipped,
+    }
+
+
+@app.post("/api/ses-reports/query")
+async def ses_reports_query(request: Request):
+    try:
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+
+        start_date = (data.get("start_date") or "").strip()
+        end_date = (data.get("end_date") or start_date).strip()
+        categories = data.get("categories") if isinstance(data.get("categories"), list) else SES_ALL_CATEGORIES
+        email_filter = (data.get("email") or "").strip()
+        message_id_filter = (data.get("message_id") or "").strip()
+        region_filter = (data.get("region") or "all").strip()
+
+        rows = _query_ses_events(
+            start_date=start_date,
+            end_date=end_date,
+            categories=categories,
+            email_filter=email_filter,
+            message_id_filter=message_id_filter,
+            region_filter=region_filter,
+        )
+
+        summary_rows = _query_ses_events(
+            start_date=start_date,
+            end_date=end_date,
+            categories=SES_ALL_CATEGORIES,
+            email_filter=email_filter,
+            message_id_filter=message_id_filter,
+            region_filter=region_filter,
+        )
+        ev_sent = sum(1 for r in summary_rows if r.get("event_type") == "Send")
+        ev_delivered = sum(1 for r in summary_rows if r.get("event_type") == "Delivery")
+        ev_bounced = sum(1 for r in summary_rows if r.get("event_type") in ("Bounce", "Transient Bounce"))
+        ev_complaints = sum(1 for r in summary_rows if r.get("event_type") == "Complaint")
+        ev_rejected = sum(1 for r in summary_rows if r.get("event_type") == "Reject")
+        ev_opens = sum(1 for r in summary_rows if r.get("event_type") == "Open")
+        ev_clicks = sum(1 for r in summary_rows if r.get("event_type") == "Click")
+
+        vdm_rows = _query_vdm_insights(
+            start_date=start_date,
+            end_date=end_date,
+            categories=categories,
+            email_filter=email_filter,
+            message_id_filter=message_id_filter,
+            region_filter=region_filter,
+        )
+        vdm_summary_rows = _query_vdm_insights(
+            start_date=start_date,
+            end_date=end_date,
+            categories=SES_ALL_CATEGORIES,
+            email_filter=email_filter,
+            message_id_filter=message_id_filter,
+            region_filter=region_filter,
+        )
+        vdm_sent = len(vdm_summary_rows)
+        vdm_delivered = sum(1 for r in vdm_summary_rows if str(r.get("delivered") or "").lower() == "true" or str(r.get("last_delivery_event") or "").upper() == "DELIVERY")
+        vdm_bounced = sum(1 for r in vdm_summary_rows if str(r.get("bounced") or "").lower() == "true" or "BOUNCE" in str(r.get("last_delivery_event") or "").upper())
+        vdm_complaints = sum(1 for r in vdm_summary_rows if str(r.get("complained") or "").lower() == "true" or str(r.get("last_delivery_event") or "").upper() == "COMPLAINT")
+        vdm_opens = sum(1 for r in vdm_summary_rows if str(r.get("opened") or "").lower() == "true" or str(r.get("last_engagement_event") or "").upper() == "OPEN")
+        vdm_clicks = sum(1 for r in vdm_summary_rows if str(r.get("clicked") or "").lower() == "true" or str(r.get("last_engagement_event") or "").upper() == "CLICK")
+        vdm_rejected = sum(1 for r in vdm_summary_rows if str(r.get("last_delivery_event") or "").upper() == "REJECT")
+
+        aws_metrics = _query_ses_aws_metrics(
+            start_date=start_date,
+            end_date=end_date,
+            region_filter=region_filter,
+        )
+        # Group AWS metrics by preferred source per (account_id, region)
+        by_acc_src: dict[tuple[str, str, str], list[dict]] = {}
+        for m in aws_metrics:
+            by_acc_src.setdefault((m["account_id"], m["region"], m["source"]), []).append(m)
+        seen_ar: dict[tuple[str, str], str] = {}
+        for acct_id, reg_v, src in by_acc_src:
+            cur_p = seen_ar.get((acct_id, reg_v))
+            rank = {"sesv2_vdm": 3, "cloudwatch": 2, "sesv1_stats": 1}
+            if cur_p is None or rank.get(src, 0) > rank.get(cur_p, 0):
+                # Prefer a source that actually has non-zero data if possible
+                has_nz = any(
+                    (x["sends"] + x["deliveries"] + x["bounces"] + x["complaints"] + x["rejects"] + x["opens"] + x["clicks"]) > 0
+                    for x in by_acc_src[(acct_id, reg_v, src)]
+                )
+                if cur_p is None or has_nz:
+                    seen_ar[(acct_id, reg_v)] = src
+
+        m_sent = m_delivered = m_bounced = m_complaints = m_rejected = m_opens = m_clicks = 0
+        for (acct_id, reg_v), src in seen_ar.items():
+            for x in by_acc_src.get((acct_id, reg_v, src), []):
+                m_sent += int(x.get("sends") or 0)
+                m_delivered += int(x.get("deliveries") or 0)
+                m_bounced += int(x.get("bounces") or 0) + int(x.get("transient_bounces") or 0)
+                m_complaints += int(x.get("complaints") or 0)
+                m_rejected += int(x.get("rejects") or 0)
+                m_opens += int(x.get("opens") or 0)
+                m_clicks += int(x.get("clicks") or 0)
+
+        sent_cnt = max(ev_sent, vdm_sent, m_sent) if not (email_filter or message_id_filter) else max(ev_sent, vdm_sent)
+        delivered_cnt = max(ev_delivered, vdm_delivered, m_delivered) if not (email_filter or message_id_filter) else max(ev_delivered, vdm_delivered)
+        bounced_cnt = max(ev_bounced, vdm_bounced, m_bounced) if not (email_filter or message_id_filter) else max(ev_bounced, vdm_bounced)
+        complaints_cnt = max(ev_complaints, vdm_complaints, m_complaints) if not (email_filter or message_id_filter) else max(ev_complaints, vdm_complaints)
+        rejected_cnt = max(ev_rejected, vdm_rejected, m_rejected) if not (email_filter or message_id_filter) else max(ev_rejected, vdm_rejected)
+        opens_cnt = max(ev_opens, vdm_opens, m_opens) if not (email_filter or message_id_filter) else max(ev_opens, vdm_opens)
+        clicks_cnt = max(ev_clicks, vdm_clicks, m_clicks) if not (email_filter or message_id_filter) else max(ev_clicks, vdm_clicks)
+
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        history = [
+            dict(h)
+            for h in conn.execute(
+                "SELECT id, created_at, report_date, filename, categories_json, record_count, status, error_message FROM ses_report_downloads ORDER BY id DESC LIMIT 50"
+            ).fetchall()
+        ]
+        sched_row = conn.execute("SELECT * FROM ses_auto_schedule ORDER BY id DESC LIMIT 1").fetchone()
+        conn.close()
+
+        schedule = dict(sched_row) if sched_row else {
+            "enabled": 0,
+            "run_time_ist": "00:15",
+            "categories_json": json.dumps(SES_ALL_CATEGORIES),
+            "region": "us-east-1",
+            "last_run_at": "",
+            "last_status": "Idle",
+        }
+
+        return JSONResponse({
+            "ok": True,
+            "summary": {
+                "sent": sent_cnt,
+                "delivered": delivered_cnt,
+                "bounced": bounced_cnt,
+                "complaints": complaints_cnt,
+                "rejected": rejected_cnt,
+                "opens": opens_cnt,
+                "clicks": clicks_cnt,
+                "matching_rows": max(len(rows), len(vdm_rows)),
+                "vdm_rows": len(vdm_rows),
+                "aws_metric_points": len(aws_metrics),
+            },
+            "rows": rows[:200],
+            "history": history,
+            "schedule": schedule,
+        })
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"Failed to query SES reports: {exc}"}, status_code=500)
+
+
+@app.post("/api/ses-reports/download-csv")
+async def ses_reports_download_csv(request: Request):
+    try:
+        data = await request.json()
+        start_date = (data.get("start_date") or data.get("from_date") or datetime.now().strftime("%Y-%m-%d")).strip()[:10]
+        end_date = (data.get("end_date") or data.get("to_date") or start_date).strip()[:10]
+        categories = data.get("categories") if isinstance(data.get("categories"), list) else SES_ALL_CATEGORIES
+        email_filter = (data.get("email") or "").strip()
+        message_id_filter = (data.get("message_id") or "").strip()
+        region_filter = (data.get("region") or "all").strip()
+        report_scope = (data.get("report_scope") or "events").strip().lower()
+        accounts = data.get("accounts") if isinstance(data.get("accounts"), list) else []
+
+        if accounts and any((a.get("access_key") and a.get("secret_key")) for a in accounts if isinstance(a, dict)):
+            for acc in accounts:
+                if isinstance(acc, dict) and acc.get("access_key") and acc.get("secret_key"):
+                    await asyncio.to_thread(_fetch_aws_ses_account_features, acc, start_date, end_date, bool(acc.get("s3_bucket")))
+
+        date_tag = _format_ses_report_date_token()
+        first_acc = next((a for a in accounts if isinstance(a, dict)), {}) if accounts else {}
+        dl_label = (first_acc.get("label") or "").strip()
+        dl_orig = _resolve_ses_original_account_name(first_acc) if first_acc else ""
+        if report_scope in ("vdm_insights", "all_bundle"):
+            v_rows = _query_vdm_insights(
+                start_date=start_date,
+                end_date=end_date,
+                categories=categories,
+                email_filter=email_filter,
+                message_id_filter=message_id_filter,
+                region_filter=region_filter,
+            )
+            csv_text = _build_vdm_insights_csv(v_rows)
+            filename = _build_ses_report_filename(dl_label, dl_orig, date_tag, "csv") if dl_label else f"SES_Report_{date_tag}.csv"
+            rec_count = len(v_rows)
+        elif report_scope == "send_stats":
+            m_rows = _query_ses_aws_metrics(start_date=start_date, end_date=end_date, region_filter=region_filter)
+            csv_rows = [
+                {
+                    "date": r.get("metric_date") or str(r.get("timestamp") or "")[:10],
+                    "timestamp": r.get("timestamp") or "",
+                    "account_id": r.get("account_id") or "",
+                    "account_label": r.get("account_label") or "",
+                    "region": r.get("region") or "",
+                    "source": r.get("source") or "",
+                    "send": r.get("sends") or 0,
+                    "delivery": r.get("deliveries") or 0,
+                    "bounce": r.get("bounces") or 0,
+                    "transient_bounce": r.get("transient_bounces") or 0,
+                    "complaint": r.get("complaints") or 0,
+                    "reject": r.get("rejects") or 0,
+                    "open": r.get("opens") or 0,
+                    "click": r.get("clicks") or 0,
+                    "bounce_rate_pct": r.get("bounce_rate") or 0.0,
+                    "complaint_rate_pct": r.get("complaint_rate") or 0.0,
+                }
+                for r in m_rows
+            ]
+            csv_text = _build_csv_from_columns(csv_rows, SES_STATS_CSV_COLUMNS)
+            filename = f"aws_ses_send_statistics_{date_tag}.csv"
+            rec_count = len(csv_rows)
+        elif report_scope == "suppression":
+            s_rows = _query_ses_events(
+                start_date=start_date,
+                end_date=end_date,
+                categories=["Bounce", "Complaint"],
+                email_filter=email_filter,
+                message_id_filter=message_id_filter,
+                region_filter=region_filter,
+            )
+            csv_rows = [
+                {
+                    "last_update_time": r.get("timestamp") or "",
+                    "account_id": r.get("sending_account_id") or "",
+                    "account_label": "",
+                    "region": r.get("region") or "",
+                    "email_address": r.get("recipient") or "",
+                    "reason": "COMPLAINT" if r.get("event_type") == "Complaint" else "BOUNCE",
+                    "message_id": r.get("message_id") or "",
+                    "feedback_id": r.get("diagnostic_code") or "",
+                }
+                for r in s_rows
+            ]
+            csv_text = _build_csv_from_columns(csv_rows, SES_SUPPRESSION_CSV_COLUMNS)
+            filename = f"aws_ses_suppression_list_{date_tag}.csv"
+            rec_count = len(csv_rows)
+        elif report_scope == "identities":
+            all_id_rows = []
+            for acc in accounts:
+                if isinstance(acc, dict) and acc.get("access_key") and acc.get("secret_key"):
+                    sync_d = await asyncio.to_thread(_fetch_aws_ses_account_features, acc, start_date, end_date, False)
+                    all_id_rows.extend(sync_d.get("identities_rows") or [])
+            csv_text = _build_csv_from_columns(all_id_rows, SES_IDENTITIES_CSV_COLUMNS)
+            filename = f"aws_ses_identities_quota_{date_tag}.csv"
+            rec_count = len(all_id_rows)
+        else:
+            rows = _query_ses_events(
+                start_date=start_date,
+                end_date=end_date,
+                categories=categories,
+                email_filter=email_filter,
+                message_id_filter=message_id_filter,
+                region_filter=region_filter,
+            )
+            if not email_filter and not message_id_filter:
+                present_cats = {r.get("event_type") for r in rows}
+                missing_cats = [c for c in categories if _normalize_ses_category(c) not in present_cats]
+                if missing_cats:
+                    m_rows = _query_ses_aws_metrics(
+                        start_date=start_date,
+                        end_date=end_date,
+                        region_filter=region_filter,
+                    )
+                    if m_rows:
+                        rows.extend(_build_metric_fallback_event_rows(m_rows, categories=missing_cats))
+            csv_text = _build_exact_ses_csv(rows)
+            filename = f"aws_ses_report_{date_tag}.csv"
+            rec_count = len(rows)
+
+        _record_ses_download_history(
+            report_date=date_tag,
+            filename=filename,
+            categories=categories,
+            record_count=rec_count,
+            status="Completed",
+        )
+        return StreamingResponse(
+            io.BytesIO(csv_text.encode("utf-8")),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    except Exception as exc:
+        _record_ses_download_history(
+            report_date=datetime.now().strftime("%Y-%m-%d"),
+            filename="aws_ses_report_error.csv",
+            categories=[],
+            record_count=0,
+            status="Failed",
+            error_message=str(exc),
+        )
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+
+@app.post("/api/ses-reports/download-zip")
+async def ses_reports_download_zip(request: Request):
+    try:
+        data = await request.json()
+        dates = data.get("dates") if isinstance(data.get("dates"), list) else []
+        categories = data.get("categories") if isinstance(data.get("categories"), list) else SES_ALL_CATEGORIES
+        email_filter = (data.get("email") or "").strip()
+        message_id_filter = (data.get("message_id") or "").strip()
+        region_filter = (data.get("region") or "all").strip()
+
+        clean_dates = sorted({str(d).strip()[:10] for d in dates if str(d).strip()})
+        if not clean_dates:
+            return JSONResponse({"ok": False, "error": "Select or provide at least one date for ZIP export."}, status_code=400)
+
+        zip_buf = io.BytesIO()
+        total_records = 0
+        with zipfile.ZipFile(zip_buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for d_str in clean_dates:
+                day_rows = _query_ses_events(
+                    start_date=d_str,
+                    end_date=d_str,
+                    categories=categories,
+                    email_filter=email_filter,
+                    message_id_filter=message_id_filter,
+                    region_filter=region_filter,
+                )
+                total_records += len(day_rows)
+                csv_name = f"aws_ses_report_{d_str}.csv"
+                zf.writestr(csv_name, _build_exact_ses_csv(day_rows).encode("utf-8"))
+
+        zip_filename = f"aws_ses_daily_reports_{clean_dates[0]}_to_{clean_dates[-1]}.zip"
+        _record_ses_download_history(
+            report_date=f"{clean_dates[0]}..{clean_dates[-1]} ({len(clean_dates)} days)",
+            filename=zip_filename,
+            categories=categories,
+            record_count=total_records,
+            status="Completed",
+        )
+        zip_buf.seek(0)
+        return StreamingResponse(
+            zip_buf,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{zip_filename}"'},
+        )
+    except Exception as exc:
+        _record_ses_download_history(
+            report_date=datetime.now().strftime("%Y-%m-%d"),
+            filename="aws_ses_daily_reports_error.zip",
+            categories=[],
+            record_count=0,
+            status="Failed",
+            error_message=str(exc),
+        )
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+
+@app.post("/api/ses-reports/schedule")
+async def ses_reports_schedule(request: Request):
+    try:
+        data = await request.json()
+        enabled = 1 if str(data.get("enabled", "false")).lower() == "true" or data.get("enabled") is True else 0
+        run_time_ist = (data.get("run_time_ist") or "00:15").strip() or "00:15"
+        categories = data.get("categories") if isinstance(data.get("categories"), list) else SES_ALL_CATEGORIES
+        region = (data.get("region") or "us-east-1").strip() or "us-east-1"
+        run_now = bool(data.get("run_now"))
+
+        conn = sqlite3.connect(DB_PATH)
+        existing = conn.execute("SELECT id FROM ses_auto_schedule ORDER BY id DESC LIMIT 1").fetchone()
+        now_str = datetime.now().strftime("%Y-%m-%d %I:%M:%S %p")
+        last_status = "Enabled (Daily IST)" if enabled else "Disabled"
+
+        if run_now:
+            today_str = datetime.now().strftime("%Y-%m-%d")
+            day_rows = _query_ses_events(
+                start_date=today_str,
+                end_date=today_str,
+                categories=categories,
+                region_filter=region,
+            )
+            snap_name = f"aws_ses_auto_{today_str}.csv"
+            _record_ses_download_history(
+                report_date=today_str,
+                filename=snap_name,
+                categories=categories,
+                record_count=len(day_rows),
+                status="Auto-Generated",
+            )
+            last_status = f"Generated {snap_name} ({len(day_rows)} rows)"
+
+        if existing:
+            conn.execute(
+                """
+                UPDATE ses_auto_schedule
+                SET enabled = ?, run_time_ist = ?, categories_json = ?, region = ?, last_run_at = ?, last_status = ?
+                WHERE id = ?
+                """,
+                (enabled, run_time_ist, json.dumps(categories), region, now_str, last_status, existing[0]),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO ses_auto_schedule
+                (enabled, run_time_ist, categories_json, region, last_run_at, last_status)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (enabled, run_time_ist, json.dumps(categories), region, now_str, last_status),
+            )
+        conn.commit()
+        conn.close()
+
+        return {
+            "ok": True,
+            "schedule": {
+                "enabled": enabled,
+                "run_time_ist": run_time_ist,
+                "categories_json": json.dumps(categories),
+                "region": region,
+                "last_run_at": now_str,
+                "last_status": last_status,
+            },
+        }
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+
+@app.post("/api/ses-reports/generate")
+async def ses_reports_generate(request: Request):
+    try:
+        data = await request.json()
+        accounts = data.get("accounts") if isinstance(data.get("accounts"), list) else []
+        if not accounts:
+            accounts = [{
+                "label": data.get("ses_account_label") or "Default SES Account",
+                "ses_original_account": data.get("ses_original_account") or "",
+                "access_key": data.get("aws_access_key") or "",
+                "secret_key": data.get("aws_secret_key") or "",
+                "region": data.get("aws_region") or data.get("region") or "us-east-1",
+            }]
+
+        from_date = (data.get("from_date") or data.get("start_date") or datetime.now().strftime("%Y-%m-%d")).strip()[:10]
+        to_date = (data.get("to_date") or data.get("end_date") or from_date).strip()[:10]
+        if from_date > to_date:
+            return JSONResponse({"ok": False, "error": "From Date cannot be later than To Date."}, status_code=400)
+
+        categories = data.get("categories") if isinstance(data.get("categories"), list) else list(SES_ALL_CATEGORIES)
+        dashboard_account_name = (
+            data.get("dashboard_account_name")
+            or DEFAULT_ADMIN_USER.get("display_name")
+            or "Super_Admin"
+        ).strip()
+        email_filter = (data.get("email") or "").strip()
+        message_id_filter = (data.get("message_id") or "").strip()
+        allow_duplicate = bool(data.get("allow_duplicate"))
+        report_scope = (data.get("report_scope") or "vdm_insights").strip().lower()
+        sync_aws = data.get("sync_aws", True) is not False
+
+        # Deduplicate accounts in case browser storage contains repeated entries
+        dedup_accounts = []
+        seen_acc_keys = set()
+        for acc in accounts:
+            acc_d = acc if isinstance(acc, dict) else {}
+            ak_v = (acc_d.get("access_key") or "").strip()
+            reg_v = _normalize_aws_region(acc_d.get("region") or "us-east-1")
+            lbl_v = (acc_d.get("label") or "").strip().lower()
+            acc_key = f"{ak_v}|{reg_v}" if ak_v else f"lbl:{lbl_v}|{reg_v}"
+            if acc_key in seen_acc_keys:
+                continue
+            seen_acc_keys.add(acc_key)
+            dedup_accounts.append(acc_d)
+        accounts = dedup_accounts
+
+        req_sig = hashlib.sha256(
+            f"{report_scope}|{from_date}|{to_date}|{email_filter}|{message_id_filter}|{','.join(sorted(seen_acc_keys))}".encode("utf-8")
+        ).hexdigest()
+        with _SES_GEN_LOCK:
+            if req_sig in _SES_INFLIGHT_SIGS:
+                reports, schedules = _fetch_generated_reports_and_schedules()
+                return {
+                    "ok": True,
+                    "generated": [],
+                    "reports": reports,
+                    "schedules": schedules,
+                    "deduplicated": True,
+                }
+            _SES_INFLIGHT_SIGS.add(req_sig)
+
+        try:
+            scopes_to_run = (
+                ["vdm_insights", "send_stats", "suppression", "identities", "events"]
+                if report_scope == "all_bundle"
+                else [report_scope]
+            )
+
+            generated = []
+            for acc_dict in accounts:
+                prefetched_sync = None
+                if sync_aws and (acc_dict.get("access_key") or "").strip() and (acc_dict.get("secret_key") or "").strip():
+                    prefetched_sync = await asyncio.to_thread(
+                        _fetch_aws_ses_account_features,
+                        acc_dict,
+                        from_date,
+                        to_date,
+                        bool((acc_dict.get("s3_bucket") or "").strip()),
+                    )
+                for sc in scopes_to_run:
+                    res = await asyncio.to_thread(
+                        _execute_single_account_report,
+                        acc_dict,
+                        from_date,
+                        to_date,
+                        categories,
+                        dashboard_account_name,
+                        email_filter,
+                        message_id_filter,
+                        allow_duplicate,
+                        sc,
+                        sync_aws,
+                        prefetched_sync,
+                    )
+                    generated.append(res)
+                    _record_ses_download_history(
+                        report_date=f"{from_date}..{to_date}",
+                        filename=res["filename"],
+                        categories=categories,
+                        record_count=res["record_count"],
+                        status=res["status"],
+                        error_message=res["error_message"],
+                    )
+
+            reports, schedules = _fetch_generated_reports_and_schedules()
+            return {
+                "ok": True,
+                "generated": generated,
+                "reports": reports,
+                "schedules": schedules,
+            }
+        finally:
+            with _SES_GEN_LOCK:
+                _SES_INFLIGHT_SIGS.discard(req_sig)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"Report generation failed: {exc}"}, status_code=500)
+
+
+@app.post("/api/ses-reports/retry-failed")
+async def ses_reports_retry_failed(request: Request):
+    try:
+        data = await request.json()
+        report_ids = data.get("report_ids") if isinstance(data.get("report_ids"), list) else []
+        dashboard_account_name = (
+            data.get("dashboard_account_name")
+            or DEFAULT_ADMIN_USER.get("display_name")
+            or "Super_Admin"
+        ).strip()
+
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        if report_ids:
+            q_marks = ",".join("?" for _ in report_ids)
+            targets = [
+                dict(r)
+                for r in conn.execute(
+                    f"SELECT * FROM ses_generated_reports WHERE id IN ({q_marks})",
+                    [int(x) for x in report_ids if str(x).isdigit()],
+                ).fetchall()
+            ]
+        else:
+            targets = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM ses_generated_reports WHERE status = 'Failed' ORDER BY id ASC"
+                ).fetchall()
+            ]
+        conn.close()
+
+        retried = []
+        for item in targets:
+            cats = json.loads(item.get("categories_json") or "[]") or list(SES_ALL_CATEGORIES)
+            res = _execute_single_account_report(
+                acc_obj={
+                    "label": item.get("ses_account_label") or "SES Account",
+                    "ses_original_account": item.get("ses_original_account") or "",
+                    "region": item.get("region") or "us-east-1",
+                },
+                from_date=item.get("from_date") or datetime.now().strftime("%Y-%m-%d"),
+                to_date=item.get("to_date") or datetime.now().strftime("%Y-%m-%d"),
+                categories=cats,
+                dashboard_account_name=dashboard_account_name,
+                allow_duplicate=True,
+            )
+            retried.append(res)
+
+        reports, schedules = _fetch_generated_reports_and_schedules()
+        return {"ok": True, "retried": retried, "reports": reports, "schedules": schedules}
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"Retry failed: {exc}"}, status_code=500)
+
+
+@app.get("/api/ses-reports/preview/{report_id}")
+async def ses_reports_preview(report_id: int):
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT * FROM ses_generated_reports WHERE id = ?", (report_id,)).fetchone()
+    conn.close()
+    if not row:
+        return JSONResponse({"ok": False, "error": "Report not found."}, status_code=404)
+
+    csv_text = row["csv_content"] or ""
+    parsed_rows = list(csv.DictReader(io.StringIO(csv_text))) if csv_text.strip() else []
+    first_hdrs = list(parsed_rows[0].keys()) if parsed_rows else (
+        [h.strip() for h in csv_text.splitlines()[0].split(",")] if csv_text.strip() else SES_REPORT_CSV_COLUMNS
+    )
+    return {
+        "ok": True,
+        "report": {
+            "id": row["id"],
+            "filename": row["filename"],
+            "ses_account_label": row["ses_account_label"],
+            "ses_original_account": row["ses_original_account"],
+            "dashboard_account_name": row["dashboard_account_name"],
+            "from_date": row["from_date"],
+            "to_date": row["to_date"],
+            "status": row["status"],
+            "record_count": row["record_count"],
+        },
+        "headers": first_hdrs,
+        "preview_rows": parsed_rows[:100],
+        "raw_csv_preview": "\n".join(csv_text.splitlines()[:50]),
+    }
+
+
+@app.get("/api/ses-reports/file/{report_id}")
+async def ses_reports_file(report_id: int):
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT * FROM ses_generated_reports WHERE id = ?", (report_id,)).fetchone()
+    conn.close()
+    if not row:
+        return JSONResponse({"ok": False, "error": "Report not found."}, status_code=404)
+
+    fname = row["filename"] or f"aws_ses_report_{report_id}.csv"
+    body = row["csv_content"] if row["csv_content"] else _build_exact_ses_csv([])
+    return StreamingResponse(
+        io.BytesIO(body.encode("utf-8")),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@app.post("/api/ses-reports/bulk-zip")
+async def ses_reports_bulk_zip(request: Request):
+    try:
+        data = await request.json()
+        report_ids = data.get("report_ids") if isinstance(data.get("report_ids"), list) else []
+        clean_ids = [int(x) for x in report_ids if str(x).isdigit()]
+
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        if clean_ids:
+            q_marks = ",".join("?" for _ in clean_ids)
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    f"SELECT * FROM ses_generated_reports WHERE id IN ({q_marks}) ORDER BY id ASC",
+                    clean_ids,
+                ).fetchall()
+            ]
+        else:
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM ses_generated_reports WHERE status = 'Success' ORDER BY id DESC LIMIT 50"
+                ).fetchall()
+            ]
+        conn.close()
+
+        if not rows:
+            return JSONResponse({"ok": False, "error": "No generated reports selected for ZIP download."}, status_code=400)
+
+        zip_buf = io.BytesIO()
+        total_recs = 0
+        used_names = set()
+        with zipfile.ZipFile(zip_buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for r in rows:
+                fname = r.get("filename") or f"aws_ses_report_{r.get('id')}.csv"
+                if fname in used_names:
+                    stem, dot, ext = fname.rpartition(".")
+                    fname = f"{stem}_{r.get('id')}.{ext}" if dot else f"{fname}_{r.get('id')}"
+                used_names.add(fname)
+                content = r.get("csv_content") or _build_exact_ses_csv([])
+                total_recs += int(r.get("record_count") or 0)
+                zf.writestr(fname, content.encode("utf-8"))
+
+        zip_name = f"AWS_SES_Reports_Bundle_{datetime.now().strftime('%Y-%m-%d')}.zip"
+        _record_ses_download_history(
+            report_date=datetime.now().strftime("%Y-%m-%d"),
+            filename=zip_name,
+            categories=list(SES_ALL_CATEGORIES),
+            record_count=total_recs,
+            status="Completed",
+        )
+        zip_buf.seek(0)
+        return StreamingResponse(
+            zip_buf,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{zip_name}"'},
+        )
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+
+@app.get("/api/ses-reports/email-settings")
+async def ses_reports_get_email_settings():
+    cfg = _get_ses_email_settings_from_db()
+    return {
+        "ok": True,
+        "settings": {
+            "mode": cfg["mode"],
+            "from_email": cfg["from_email"],
+            "smtp_host": cfg["smtp_host"],
+            "smtp_port": cfg["smtp_port"],
+            "smtp_user": cfg["smtp_user"],
+            "has_smtp_pass": bool(cfg["smtp_pass"]),
+            "use_ssl": cfg["use_ssl"],
+            "updated_at": cfg["updated_at"],
+            "env_smtp_configured": bool((os.environ.get("SES_REPORT_SMTP_HOST") or os.environ.get("SMTP_HOST") or "").strip()),
+        },
+    }
+
+
+@app.post("/api/ses-reports/email-settings")
+async def ses_reports_save_email_settings(request: Request):
+    try:
+        data = await request.json()
+        cur = _get_ses_email_settings_from_db()
+        mode = str(data.get("mode") or cur["mode"] or "auto").strip().lower()
+        if mode not in ("auto", "aws_ses", "smtp"):
+            mode = "auto"
+        from_email = str(data.get("from_email") or "").strip()
+        smtp_host = str(data.get("smtp_host") or "").strip()
+        try:
+            smtp_port = int(data.get("smtp_port") or 587)
+        except Exception:
+            smtp_port = 587
+        smtp_user = str(data.get("smtp_user") or "").strip()
+        raw_pass = data.get("smtp_pass")
+        smtp_pass = str(raw_pass) if (raw_pass is not None and str(raw_pass) != "") else ("" if data.get("clear_pass") else cur["smtp_pass"])
+        use_ssl = 1 if (bool(data.get("use_ssl")) or smtp_port == 465) else 0
+        now_str = datetime.now().strftime("%Y-%m-%d %I:%M:%S %p")
+
+        conn = sqlite3.connect(DB_PATH)
+        conn.execute(
+            """
+            INSERT INTO ses_email_settings (id, mode, from_email, smtp_host, smtp_port, smtp_user, smtp_pass, use_ssl, updated_at)
+            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                mode = excluded.mode,
+                from_email = excluded.from_email,
+                smtp_host = excluded.smtp_host,
+                smtp_port = excluded.smtp_port,
+                smtp_user = excluded.smtp_user,
+                smtp_pass = excluded.smtp_pass,
+                use_ssl = excluded.use_ssl,
+                updated_at = excluded.updated_at
+            """,
+            (mode, from_email, smtp_host, smtp_port, smtp_user, smtp_pass, use_ssl, now_str),
+        )
+        conn.commit()
+        conn.close()
+        return {"ok": True, "message": "Mail & SMTP settings saved in dashboard database.", "updated_at": now_str}
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+
+@app.post("/api/ses-reports/send-email")
+async def ses_reports_send_email(request: Request):
+    try:
+        data = await request.json()
+        report_ids = [int(x) for x in (data.get("report_ids") or []) if str(x).isdigit()]
+        raw_emails = str(data.get("recipients") or data.get("emails") or "")
+        recipients = [e.strip() for e in raw_emails.replace(",", "\n").replace(";", "\n").splitlines() if e.strip()]
+        accounts = data.get("accounts") if isinstance(data.get("accounts"), list) else []
+        from_email = str(data.get("from_email") or "").strip()
+
+        if not recipients:
+            return JSONResponse({"ok": False, "error": "Enter at least one recipient email address."}, status_code=400)
+        if not report_ids:
+            return JSONResponse({"ok": False, "error": "Select at least one generated report to email."}, status_code=400)
+
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        q_marks = ",".join("?" for _ in report_ids)
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                f"SELECT * FROM ses_generated_reports WHERE id IN ({q_marks})",
+                report_ids,
+            ).fetchall()
+        ]
+        conn.close()
+
+        if not rows:
+            return JSONResponse({"ok": False, "error": "Selected reports were not found."}, status_code=404)
+
+        attachments = []
+        used_att_names = set()
+        for r in rows:
+            fname = r["filename"] or f"SES_Report_{r['id']}.csv"
+            if fname in used_att_names:
+                stem, dot, ext = fname.rpartition(".")
+                fname = f"{stem}_{r['id']}.{ext}" if dot else f"{fname}_{r['id']}"
+            used_att_names.add(fname)
+            empty_fallback = (
+                _build_vdm_insights_csv([])
+                if str(r.get("report_type") or "") == "SES_Message_Insights"
+                else _build_exact_ses_csv([])
+            )
+            attachments.append((fname, (r["csv_content"] or empty_fallback).encode("utf-8")))
+
+        subject = f"AWS SES Reports ({len(attachments)} file(s)) — {_format_ses_report_date_token()}"
+        body_lines = [
+            "Attached are the selected AWS SES report CSV files from Operations Control Center:",
+            "",
+        ] + [
+            f"- {fname} ({r['ses_account_label']}, {r['from_date']} to {r['to_date']}, {r['record_count']} records)"
+            for (fname, _), r in zip(attachments, rows)
+        ]
+
+        ok, msg = await asyncio.to_thread(
+            _deliver_report_email,
+            recipients,
+            subject,
+            "\n".join(body_lines),
+            attachments,
+            accounts,
+            from_email,
+        )
+        return {
+            "ok": ok,
+            "message": f"Sent {len(attachments)} selected report(s) ({', '.join(a[0] for a in attachments)}) — {msg}." if ok else msg,
+            "sent_count": len(attachments) if ok else 0,
+            "filenames": [a[0] for a in attachments],
+            "error": "" if ok else msg,
+        }
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+
+@app.get("/api/ses-reports/schedules")
+async def ses_reports_list_schedules():
+    reports, schedules = _fetch_generated_reports_and_schedules()
+    return {"ok": True, "reports": reports, "schedules": schedules}
+
+
+@app.post("/api/ses-reports/schedules")
+async def ses_reports_upsert_schedule(request: Request):
+    try:
+        data = await request.json()
+        sched_id = data.get("id")
+        accounts = data.get("accounts") if isinstance(data.get("accounts"), list) else []
+        dashboard_account_name = (
+            data.get("dashboard_account_name")
+            or DEFAULT_ADMIN_USER.get("display_name")
+            or "Super_Admin"
+        ).strip()
+        from_date = (data.get("from_date") or datetime.now().strftime("%Y-%m-%d")).strip()[:10]
+        to_date = (data.get("to_date") or from_date).strip()[:10]
+        schedule_date = (data.get("schedule_date") or datetime.now().strftime("%Y-%m-%d")).strip()[:10]
+        time_12h = (data.get("time_12h") or "12:15 AM").strip()
+        frequency = (data.get("frequency") or "Daily").strip()
+        if frequency not in ("Daily", "Weekly", "Monthly"):
+            frequency = "Daily"
+        categories = data.get("categories") if isinstance(data.get("categories"), list) else list(SES_ALL_CATEGORIES)
+        recipient_emails = (data.get("recipient_emails") or "").strip()
+        auto_email = 1 if data.get("auto_email") is not False else 0
+        paused = 1 if data.get("paused") is True else 0
+        run_now = bool(data.get("run_now"))
+
+        conn = sqlite3.connect(DB_PATH)
+        now_str = datetime.now().strftime("%Y-%m-%d %I:%M:%S %p")
+        last_status = "Paused" if paused else f"Active ({frequency} @ {time_12h})"
+
+        if sched_id and str(sched_id).isdigit():
+            conn.execute(
+                """
+                UPDATE ses_report_schedules
+                SET accounts_json = ?, dashboard_account_name = ?, from_date = ?, to_date = ?,
+                    schedule_date = ?, time_12h = ?, frequency = ?, categories_json = ?,
+                    recipient_emails = ?, auto_email = ?, paused = ?, last_run_at = ?, last_status = ?
+                WHERE id = ?
+                """,
+                (
+                    json.dumps(accounts),
+                    dashboard_account_name,
+                    from_date,
+                    to_date,
+                    schedule_date,
+                    time_12h,
+                    frequency,
+                    json.dumps(categories),
+                    recipient_emails,
+                    auto_email,
+                    paused,
+                    now_str,
+                    last_status,
+                    int(sched_id),
+                ),
+            )
+            saved_id = int(sched_id)
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO ses_report_schedules
+                (created_at, accounts_json, dashboard_account_name, from_date, to_date,
+                 schedule_date, time_12h, frequency, categories_json, recipient_emails,
+                 auto_email, paused, last_run_at, last_status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    now_str,
+                    json.dumps(accounts),
+                    dashboard_account_name,
+                    from_date,
+                    to_date,
+                    schedule_date,
+                    time_12h,
+                    frequency,
+                    json.dumps(categories),
+                    recipient_emails,
+                    auto_email,
+                    paused,
+                    now_str,
+                    last_status,
+                ),
+            )
+            saved_id = cur.lastrowid
+        conn.commit()
+        conn.close()
+
+        gen_list = []
+        email_note = ""
+        if run_now and not paused:
+            for acc in (accounts or [{}]):
+                res = _execute_single_account_report(
+                    acc_obj=acc if isinstance(acc, dict) else {},
+                    from_date=from_date,
+                    to_date=to_date,
+                    categories=categories,
+                    dashboard_account_name=dashboard_account_name,
+                    allow_duplicate=True,
+                )
+                gen_list.append(res)
+            if auto_email and recipient_emails:
+                recips = [e.strip() for e in recipient_emails.replace(",", "\n").splitlines() if e.strip()]
+                conn = sqlite3.connect(DB_PATH)
+                conn.row_factory = sqlite3.Row
+                atts = []
+                for g in gen_list:
+                    r_db = conn.execute("SELECT filename, csv_content FROM ses_generated_reports WHERE id = ?", (g["id"],)).fetchone()
+                    if r_db:
+                        atts.append((r_db["filename"], (r_db["csv_content"] or _build_exact_ses_csv([])).encode("utf-8")))
+                conn.close()
+                _, msg_m = _deliver_report_email(
+                    recips,
+                    f"Scheduled AWS SES Reports ({frequency}) — {schedule_date}",
+                    f"Automated {frequency} AWS SES reports generated at {time_12h}.",
+                    atts,
+                    ses_accounts=accounts,
+                )
+                email_note = f" | Email: {msg_m}"
+            conn = sqlite3.connect(DB_PATH)
+            conn.execute(
+                "UPDATE ses_report_schedules SET last_run_at = ?, last_status = ? WHERE id = ?",
+                (now_str, f"Generated {len(gen_list)} report(s){email_note}", saved_id),
+            )
+            conn.commit()
+            conn.close()
+
+        reports, schedules = _fetch_generated_reports_and_schedules()
+        return {"ok": True, "schedule_id": saved_id, "reports": reports, "schedules": schedules}
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+
+@app.patch("/api/ses-reports/schedules/{schedule_id}")
+async def ses_reports_patch_schedule(schedule_id: int, request: Request):
+    try:
+        data = await request.json()
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM ses_report_schedules WHERE id = ?", (schedule_id,)).fetchone()
+        if not row:
+            conn.close()
+            return JSONResponse({"ok": False, "error": "Schedule not found."}, status_code=404)
+
+        cur_paused = int(row["paused"] or 0)
+        new_paused = (1 - cur_paused) if data.get("toggle_pause") else (1 if data.get("paused") else 0)
+        freq = (data.get("frequency") or row["frequency"] or "Daily").strip()
+        time_12h = (data.get("time_12h") or row["time_12h"] or "12:15 AM").strip()
+        sched_date = (data.get("schedule_date") or row["schedule_date"] or "").strip()
+        recips = data.get("recipient_emails") if "recipient_emails" in data else row["recipient_emails"]
+        new_status = "Paused" if new_paused else f"Active ({freq} @ {time_12h})"
+
+        conn.execute(
+            """
+            UPDATE ses_report_schedules
+            SET paused = ?, frequency = ?, time_12h = ?, schedule_date = ?, recipient_emails = ?, last_status = ?
+            WHERE id = ?
+            """,
+            (new_paused, freq, time_12h, sched_date, recips, new_status, schedule_id),
+        )
+        conn.commit()
+        conn.close()
+
+        reports, schedules = _fetch_generated_reports_and_schedules()
+        return {"ok": True, "reports": reports, "schedules": schedules}
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+
+@app.delete("/api/ses-reports/generated/{report_id}")
+async def ses_reports_delete_generated(report_id: int):
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("DELETE FROM ses_generated_reports WHERE id = ?", (report_id,))
+    conn.commit()
+    conn.close()
+    reports, schedules = _fetch_generated_reports_and_schedules()
+    return {"ok": True, "reports": reports, "schedules": schedules}
+
+
+@app.delete("/api/ses-reports/schedules/{schedule_id}")
+async def ses_reports_delete_schedule(schedule_id: int):
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("DELETE FROM ses_report_schedules WHERE id = ?", (schedule_id,))
+    conn.commit()
+    conn.close()
+    reports, schedules = _fetch_generated_reports_and_schedules()
+    return {"ok": True, "reports": reports, "schedules": schedules}
+
+
+# ==========================================
+# BACKGROUND ASYNCIO LOOP FOR SES SCHEDULES
+# ==========================================
+import asyncio
+
+
+def _now_ist() -> datetime:
+    return datetime.now(timezone(timedelta(hours=5, minutes=30)))
+
+
+def _parse_time_12h_to_hm(time_12h: str) -> Tuple[int, int]:
+    raw = (time_12h or "12:15 AM").strip().upper()
+    m = re.match(r"^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$", raw)
+    if not m:
+        return 0, 15
+    hr = int(m.group(1))
+    mn = int(m.group(2))
+    ampm = m.group(3)
+    if ampm == "AM":
+        if hr == 12:
+            hr = 0
+    elif ampm == "PM":
+        if hr != 12:
+            hr += 12
+    return hr % 24, mn % 60
+
+
+def _is_schedule_due_ist(sched: dict, now_ist: datetime) -> bool:
+    if int(sched.get("paused") or 0) == 1:
+        return False
+
+    target_hr, target_mn = _parse_time_12h_to_hm(str(sched.get("time_12h") or "12:15 AM"))
+    if now_ist.hour != target_hr or now_ist.minute != target_mn:
+        return False
+
+    today_str = now_ist.strftime("%Y-%m-%d")
+    freq = (sched.get("frequency") or "Daily").strip()
+    sched_date_str = (sched.get("schedule_date") or "").strip()[:10]
+
+    if sched_date_str and today_str < sched_date_str:
+        return False
+
+    if freq == "Weekly" and sched_date_str:
+        try:
+            anchor = datetime.strptime(sched_date_str, "%Y-%m-%d").date()
+            if anchor.weekday() != now_ist.date().weekday():
+                return False
+        except Exception:
+            pass
+    elif freq == "Monthly" and sched_date_str:
+        try:
+            anchor = datetime.strptime(sched_date_str, "%Y-%m-%d").date()
+            if anchor.day != now_ist.day:
+                return False
+        except Exception:
+            pass
+
+    last_run_at = str(sched.get("last_run_at") or "").strip()
+    current_slot_prefix = f"{today_str} {now_ist.strftime('%I:%M')}"
+    if last_run_at.startswith(current_slot_prefix):
+        return False
+
+    return True
+
+
+def _run_due_ses_schedules_once(now_ist: Optional[datetime] = None) -> int:
+    ist_dt = now_ist or _now_ist()
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    schedules = [dict(s) for s in conn.execute("SELECT * FROM ses_report_schedules WHERE paused = 0 ORDER BY id ASC").fetchall()]
+    conn.close()
+
+    triggered = 0
+    for sched in schedules:
+        if not _is_schedule_due_ist(sched, ist_dt):
+            continue
+
+        triggered += 1
+        sid = sched["id"]
+        now_display = ist_dt.strftime("%Y-%m-%d %I:%M:%S %p")
+        today_str = ist_dt.strftime("%Y-%m-%d")
+        from_date = (sched.get("from_date") or today_str)[:10]
+        to_date = (sched.get("to_date") or today_str)[:10]
+        dash_acct = sched.get("dashboard_account_name") or "Super_Admin"
+        freq = sched.get("frequency") or "Daily"
+        auto_email = int(sched.get("auto_email") or 0) == 1
+        recipient_emails = str(sched.get("recipient_emails") or "").strip()
+
+        try:
+            accounts = json.loads(sched.get("accounts_json") or "[]")
+        except Exception:
+            accounts = []
+        if not accounts:
+            accounts = [{"label": "Default SES Account", "region": "us-east-1"}]
+
+        try:
+            categories = json.loads(sched.get("categories_json") or "[]")
+        except Exception:
+            categories = list(SES_ALL_CATEGORIES)
+        if not categories:
+            categories = list(SES_ALL_CATEGORIES)
+
+        gen_list = []
+        for acc in accounts:
+            res = _execute_single_account_report(
+                acc_obj=acc if isinstance(acc, dict) else {},
+                from_date=from_date,
+                to_date=to_date,
+                categories=categories,
+                dashboard_account_name=dash_acct,
+                allow_duplicate=True,
+            )
+            gen_list.append(res)
+            _record_ses_download_history(
+                report_date=f"{from_date}..{to_date}",
+                filename=res["filename"],
+                categories=categories,
+                record_count=res["record_count"],
+                status=res["status"],
+                error_message=res["error_message"],
+            )
+
+        email_note = ""
+        if auto_email and recipient_emails:
+            recips = [e.strip() for e in recipient_emails.replace(",", "\n").replace(";", "\n").splitlines() if e.strip()]
+            db_c = sqlite3.connect(DB_PATH)
+            db_c.row_factory = sqlite3.Row
+            atts = []
+            for g in gen_list:
+                r_db = db_c.execute("SELECT filename, csv_content FROM ses_generated_reports WHERE id = ?", (g["id"],)).fetchone()
+                if r_db:
+                    atts.append((r_db["filename"], (r_db["csv_content"] or _build_exact_ses_csv([])).encode("utf-8")))
+            db_c.close()
+            _, msg_m = _deliver_report_email(
+                recips,
+                f"Automated AWS SES Reports ({freq}) — {today_str}",
+                f"Automated {freq} AWS SES reports generated on {now_display} IST.",
+                atts,
+                ses_accounts=accounts,
+            )
+            email_note = f" | Email: {msg_m}"
+
+        db_u = sqlite3.connect(DB_PATH)
+        db_u.execute(
+            "UPDATE ses_report_schedules SET last_run_at = ?, last_status = ? WHERE id = ?",
+            (now_display, f"Auto-Ran ({len(gen_list)} report(s)){email_note}", sid),
+        )
+        db_u.commit()
+        db_u.close()
+
+    return triggered
+
+
+_ses_sched_task: Optional[asyncio.Task] = None
+
+
+async def _ses_schedule_background_loop():
+    while True:
+        try:
+            await asyncio.to_thread(_run_due_ses_schedules_once)
+        except Exception:
+            pass
+        await asyncio.sleep(30)
+
+
+@app.on_event("startup")
+async def _start_occ_background_workers():
+    global _ses_sched_task
+    init_db()
+    if _ses_sched_task is None or _ses_sched_task.done():
+        _ses_sched_task = asyncio.create_task(_ses_schedule_background_loop())
+
+
+@app.on_event("shutdown")
+async def _stop_occ_background_workers():
+    global _ses_sched_task
+    if _ses_sched_task and not _ses_sched_task.done():
+        _ses_sched_task.cancel()
+        try:
+            await _ses_sched_task
+        except asyncio.CancelledError:
+            pass
+
+
+# ==========================================
+# S3 ADDRESS POOLS, CATALOG & DEPLOYMENT
+# ==========================================
+COUNTRY_ADDRESS_POOL = {
     "india": [
         "Smartworks, Building No. 3A & 3B, Raheja Mindspace, HUDA Techno Enclave, HITEC City, Hyderabad, Telangana 500081",
         "Awfis Madhapur, Survey No. 64, HITEC City Main Road, Madhapur, Hyderabad, Telangana 500081",
@@ -4190,7 +7811,6 @@ async def gemini_status_handler(request: Request):
 
 @app.post("/api/s3-deploy")
 async def s3_deploy_handler(request: Request):
-    import asyncio
     import html as _html
     import ssl
     import urllib.request
