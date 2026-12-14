@@ -13,6 +13,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 import gzip
 from typing import Optional, Tuple
+import urllib.parse
 from urllib.parse import urlencode, urlparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -31,7 +32,40 @@ templates = Jinja2Templates(directory="templates")
 @app.middleware("http")
 async def json_to_form_bridge(request: Request, call_next):
     ctype = (request.headers.get("content-type") or "").lower()
-    json_native_paths = {"/api/bulk-auto-renew", "/api/s3-deploy", "/api/bulk-site-check"}
+    json_native_paths = {
+        "/api/bulk-auto-renew",
+        "/api/s3-deploy",
+        "/api/ai-status",
+        "/api/s3-preview-generate",
+        "/api/s3-ai-chat",
+        "/api/bulk-site-check",
+        "/api/bulk-blocklist-age",
+        "/api/domain-site-text",
+        "/api/saved-accounts/sync",
+        "/api/jobs/save",
+        "/api/gws/check-token",
+        "/api/gws/fetch-users",
+        "/api/gws/delete-users",
+        "/api/ses/inventory",
+        "/api/ses/delete-selected",
+        "/api/bulk-gws",
+    }
+    path = request.url.path
+    json_only = (path in json_native_paths and path not in ("/api/bulk-site-check", "/api/bulk-blocklist-age")) or (
+        path.startswith("/api/ses-reports/")
+    )
+    if request.method == "POST" and json_only and "multipart/form-data" not in ctype:
+        # These endpoints read a JSON body: answer a clear 400 instead of crashing with a 500.
+        raw_body = await request.body()
+        try:
+            parsed = json.loads(raw_body.decode("utf-8")) if raw_body.strip() else None
+        except Exception:
+            parsed = None
+        if not isinstance(parsed, (dict, list)):
+            return JSONResponse(
+                {"ok": False, "error": "Invalid request: the body must be JSON (send it with Content-Type: application/json)."},
+                status_code=400,
+            )
     if (
         request.method == "POST"
         and "application/json" in ctype
@@ -85,7 +119,7 @@ SESSION_COOKIE_NAME = "occ_session"
 ALL_WORKSPACE_TABS = [
     "dns", "csv", "ssl", "redir", "prov", "audit",
     "dyna", "s3", "pm", "ysh", "ses", "jobs", "guide", "convert",
-    "renew", "sitecheck", "sesreports",
+    "renew", "sitecheck", "sesreports", "gws", "blcheck",
 ]
 
 DEFAULT_ADMIN_USER = {
@@ -594,6 +628,59 @@ def _normalize_txt_content(raw: str) -> str:
     return re.sub(r"\s+", " ", s)
 
 
+def dns_content_matches(record_content: str, wanted: str) -> bool:
+    """Blank = match all. Trailing '*' = case-insensitive prefix match (e.g. 'v=spf1*'). Otherwise exact (normalized)."""
+    want = (wanted or "").strip()
+    if not want:
+        return True
+    have_n = _normalize_txt_content(record_content or "")
+    if want.endswith("*"):
+        prefix = _normalize_txt_content(want[:-1])
+        return have_n.lower().startswith(prefix.lower())
+    return have_n == _normalize_txt_content(want)
+
+
+def dns_relative_name(fqdn: str, root: str) -> str:
+    f = (fqdn or "").strip().rstrip(".").lower()
+    r = (root or "").strip().rstrip(".").lower()
+    if not f or f == r:
+        return "@"
+    if f.endswith("." + r):
+        return f[: -(len(r) + 1)]
+    return f
+
+
+def describe_dns_record(rec: dict, root: str, max_len: int = 70) -> str:
+    """Human-readable 'TYPE host → content' summary for results and previews."""
+    rtype = str(rec.get("type") or "").upper()
+    host = dns_relative_name(rec.get("name", ""), root)
+    content = _normalize_txt_content(str(rec.get("content") or ""))
+    if len(content) > max_len:
+        content = content[: max_len - 1] + "…"
+    prio = rec.get("priority")
+    prio_txt = f" [prio {prio}]" if rtype in ("MX", "SRV", "URI") and prio is not None else ""
+    return f"{rtype} {host}{prio_txt} → {content}"
+
+
+def find_dns_delete_matches(session: requests.Session, zone_id: str, root_domain: str, rtype: str, name: str, content: str = "") -> Tuple[list, list]:
+    """Return (all records of that type+host, records that a delete would remove)."""
+    clean_root = root_domain.strip().rstrip(".").lower()
+    clean_name = (name or "").strip().rstrip(".").lower()
+    if clean_name in ("@", "", clean_root):
+        fqdn = clean_root
+    elif clean_name.endswith(f".{clean_root}"):
+        fqdn = clean_name
+    else:
+        fqdn = f"{clean_name}.{clean_root}"
+    r = session.get(
+        f"https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records",
+        params={"type": rtype.strip().upper(), "name": fqdn, "per_page": 100},
+        timeout=TIMEOUT,
+    ).json()
+    existing = r.get("result", []) if r.get("success") else []
+    return existing, [rec for rec in existing if dns_content_matches(rec.get("content", ""), content)]
+
+
 def manage_dns_record(
     session: requests.Session,
     zone_id: str,
@@ -624,15 +711,24 @@ def manage_dns_record(
 
         if action == "delete":
             if not existing:
-                return True, f"No {rtype_up} found on {name}"
-            deleted = 0
-            for rec in existing:
-                if content and content.strip() and _normalize_txt_content(rec.get("content", "")) != _normalize_txt_content(content):
-                    continue
+                return True, f"No {rtype_up} record found on {name}"
+            matches = [rec for rec in existing if dns_content_matches(rec.get("content", ""), content)]
+            if not matches:
+                return True, f"No {rtype_up} ({name}) matched content '{content}' ({len(existing)} other {rtype_up} kept)"
+            deleted_desc = []
+            failed = 0
+            for rec in matches:
                 dr = session.delete(f"{url}/{rec['id']}", timeout=TIMEOUT).json()
                 if dr.get("success"):
-                    deleted += 1
-            return True, f"Deleted {deleted} {rtype_up} ({name})"
+                    deleted_desc.append(describe_dns_record(rec, clean_root))
+                else:
+                    failed += 1
+            msg = f"Deleted {len(deleted_desc)} {rtype_up} ({name})"
+            if deleted_desc:
+                msg += ": " + "; ".join(deleted_desc)
+            if failed:
+                msg += f" | {failed} delete call(s) failed"
+            return failed == 0, msg
 
         if action == "add_if_missing":
             for rec in existing:
@@ -876,6 +972,7 @@ async def google_token_info(request: Request, google_oauth_token: str = Form("")
         expires_in = int(data.get("expires_in", 0))
         return {
             "ok": expires_in > 0,
+            "server_build": "gws-v3",
             "expires_in": expires_in,
             "email": data.get("email", ""),
             "scope": data.get("scope", ""),
@@ -895,6 +992,7 @@ ALLOWED_SAVED_ACCOUNT_SERVICES = {
     "namecheap",
     "gemini",
     "gws",
+    "ai",
 }
 
 
@@ -1086,6 +1184,16 @@ async def bulk_dns(
             return ""
         return re.sub(r"\{(?:domain|root)\}|\[(?:domain|root)\]", root, val, flags=re.I)
 
+    def _spec_rule_parts(rule: dict, root: str) -> Tuple[str, str, str]:
+        r_t = (rule.get("type") or "TXT").strip().upper()
+        r_n = _expand_dom_vars((rule.get("name") or "@").strip(), root)
+        r_c = _expand_dom_vars((rule.get("content") or "").strip(), root)
+        if r_t == "SPF":
+            r_t = "TXT"
+            if not r_c or r_c.lower() == "v=spf1":
+                r_c = "v=spf1*"
+        return r_t, r_n, r_c
+
     def _find_zone_for_root(root: str):
         with cache_lock:
             for sess, cache_map in sessions_and_caches:
@@ -1105,23 +1213,32 @@ async def bulk_dns(
             if action == "delete_specified":
                 target_label = ", ".join(f"{r.get('type','').upper()} {_expand_dom_vars(r.get('name') or '@', root)}" for r in spec_rules)
                 if is_dry_run:
+                    preview_lines = []
+                    match_total = 0
+                    for rule in spec_rules:
+                        r_t, r_n, r_c = _spec_rule_parts(rule, root)
+                        try:
+                            all_recs, matches = find_dns_delete_matches(dom_session, zone_id, root, r_t, r_n, r_c)
+                        except Exception as exc:
+                            preview_lines.append(f"{r_t} {r_n}: lookup error ({str(exc)[:60]})")
+                            continue
+                        match_total += len(matches)
+                        if matches:
+                            preview_lines.append("WOULD DELETE " + "; ".join(describe_dns_record(m, root) for m in matches))
+                        else:
+                            kept = f" ({len(all_recs)} {r_t} with other content kept)" if all_recs else ""
+                            preview_lines.append(f"No match for {r_t} {r_n}{(' = ' + r_c) if r_c else ''}{kept}")
                     return {
                         "index": idx, "total": total, "domain": dom, "account": acc,
                         "target": target_label,
-                        "result": f"[DRY-RUN] Would delete {len(spec_rules)} specified rule(s) on {root}",
+                        "result": f"[DRY-RUN] {match_total} record(s) would be deleted | " + " | ".join(preview_lines),
                         "extra": "Preview Only", "ok": True,
                     }
 
                 results_msgs = []
                 all_ok = True
                 for rule in spec_rules:
-                    r_t = (rule.get("type") or "TXT").strip().upper()
-                    r_n = _expand_dom_vars((rule.get("name") or "@").strip(), root)
-                    r_c = _expand_dom_vars((rule.get("content") or "").strip(), root)
-                    if r_t == "SPF":
-                        r_t = "TXT"
-                        if not r_c:
-                            r_c = "v=spf1"
+                    r_t, r_n, r_c = _spec_rule_parts(rule, root)
                     ok_r, msg_r = manage_dns_record(dom_session, zone_id, root, "delete", r_t, r_n, r_c)
                     results_msgs.append(msg_r)
                     all_ok = all_ok and ok_r
@@ -1139,6 +1256,23 @@ async def bulk_dns(
             eff_name = _expand_dom_vars((name or "@").strip(), root)
             eff_content = _expand_dom_vars((content or "").strip(), root)
 
+            if is_dry_run and action == "delete":
+                del_type = "TXT" if rtype_up == "SPF" else rtype_up
+                del_content = eff_content
+                if rtype_up == "SPF" and (not del_content or del_content.lower() == "v=spf1"):
+                    del_content = "v=spf1*"
+                all_recs, matches = find_dns_delete_matches(dom_session, zone_id, root, del_type, eff_name, del_content)
+                if matches:
+                    res_txt = f"[DRY-RUN] Would delete {len(matches)}: " + "; ".join(describe_dns_record(m, root) for m in matches)
+                else:
+                    kept = f" ({len(all_recs)} {del_type} with other content kept)" if all_recs else ""
+                    res_txt = f"[DRY-RUN] No {del_type} ({eff_name}) record matches — nothing would be deleted{kept}"
+                return {
+                    "index": idx, "total": total, "domain": dom, "account": acc,
+                    "target": f"{del_type} ({eff_name}) → {del_content or 'ALL'}",
+                    "result": res_txt, "extra": "Preview Only", "ok": True,
+                }
+
             if is_dry_run:
                 dry_action = "merge SPF into TXT" if (rtype_up == "SPF" and action != "delete") else action
                 proxy_tag = "Proxied" if (is_proxied and rtype_up in ("A", "AAAA", "CNAME")) else "DNS Only"
@@ -1151,7 +1285,8 @@ async def bulk_dns(
 
             if rtype_up == "SPF":
                 if action == "delete":
-                    ok, msg = manage_dns_record(dom_session, zone_id, root, "delete", "TXT", eff_name, eff_content or "")
+                    spf_c = eff_content if (eff_content and eff_content.lower() != "v=spf1") else "v=spf1*"
+                    ok, msg = manage_dns_record(dom_session, zone_id, root, "delete", "TXT", eff_name, spf_c)
                 else:
                     ok, msg = smart_merge_spf_record(dom_session, zone_id, root, eff_name, eff_content, ttl)
             else:
@@ -1170,6 +1305,101 @@ async def bulk_dns(
             return {"index": idx, "total": total, "domain": dom, "account": "-", "target": f"{rtype_up} ({name})", "result": str(exc) or type(exc).__name__, "extra": "-", "ok": False}
 
     return sse_response(run_parallel_stream(request, domains, work, concurrency=6))
+
+
+@app.post("/api/dns/scan-records")
+def scan_dns_records(
+    request: Request,
+    domains_text: str = Form(""),
+    api_token: str = Form(""),
+    tokens_json: str = Form("[]"),
+    cf_key_id: str = Form(""),
+):
+    """Read-only: list existing DNS records per domain so the user can see which type/host to delete."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    user, _ = check_tab_permission(request, required_tab="dns", require_write=False)
+    sec, _ = resolve_saved_key_secret(user, "cf", cf_key_id, {"token": api_token})
+    token_pool: list[str] = []
+    first_tok = (sec.get("token") or api_token or "").strip() or DEFAULT_TOKEN
+    if first_tok:
+        token_pool.append(first_tok)
+    try:
+        for t in json.loads(tokens_json or "[]") or []:
+            ts = str(t or "").strip()
+            if ts and ts not in token_pool:
+                token_pool.append(ts)
+    except Exception:
+        pass
+    if not token_pool:
+        return JSONResponse({"ok": False, "error": "Missing Cloudflare API Token"}, status_code=400)
+
+    domains: list[str] = []
+    for raw_line in domains_text.replace(",", "\n").splitlines():
+        d = raw_line.strip().lower().removeprefix("https://").removeprefix("http://").split("/")[0].split(":")[0].rstrip(".")
+        if d and "." in d and d not in domains:
+            domains.append(d)
+    if not domains:
+        return JSONResponse({"ok": False, "error": "Enter at least one valid domain first."}, status_code=400)
+    max_scan = 100
+    truncated = len(domains) > max_scan
+    domains = domains[:max_scan]
+
+    sessions = [(create_session(tok), {}) for tok in token_pool]
+    import threading as _scan_threading
+    zone_lock = _scan_threading.Lock()
+
+    def scan_one(dom: str) -> dict:
+        root, _sub = extract_root_and_sub(dom)
+        try:
+            sess = zone_id = None
+            acc = "-"
+            with zone_lock:
+                for s, cache_map in sessions:
+                    zid, acc_name = get_zone_cached(s, root, cache_map)
+                    if zid:
+                        sess, zone_id, acc = s, zid, acc_name
+                        break
+            if not zone_id or sess is None:
+                return {"domain": dom, "root": root, "account": "-", "ok": False, "error": "CF Zone Not Found", "records": []}
+            records = []
+            page = 1
+            while page <= 50:
+                r = sess.get(
+                    f"https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records",
+                    params={"per_page": 100, "page": page},
+                    timeout=TIMEOUT,
+                ).json()
+                if not r.get("success"):
+                    err = (r.get("errors") or [{}])[0].get("message", "List failed")
+                    return {"domain": dom, "root": root, "account": acc, "ok": False, "error": err, "records": records}
+                for rec in r.get("result") or []:
+                    rec_name = str(rec.get("name") or "").lower()
+                    # When a subdomain was entered, only show records at or below it.
+                    if dom != root and not (rec_name == dom or rec_name.endswith("." + dom)):
+                        continue
+                    records.append({
+                        "type": str(rec.get("type") or "").upper(),
+                        "name": dns_relative_name(rec_name, root),
+                        "content": _normalize_txt_content(str(rec.get("content") or "")),
+                        "priority": rec.get("priority"),
+                        "proxied": bool(rec.get("proxied")),
+                        "ttl": rec.get("ttl"),
+                    })
+                info = r.get("result_info") or {}
+                if page >= int(info.get("total_pages") or 1):
+                    break
+                page += 1
+            type_order = {"A": 0, "AAAA": 1, "CNAME": 2, "MX": 3, "TXT": 4}
+            records.sort(key=lambda x: (type_order.get(x["type"], 9), x["type"], x["name"] != "@", x["name"], x["content"]))
+            return {"domain": dom, "root": root, "account": acc, "ok": True, "error": "", "records": records}
+        except Exception as exc:
+            return {"domain": dom, "root": root, "account": "-", "ok": False, "error": f"{type(exc).__name__}: {str(exc)[:120]}", "records": []}
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(scan_one, domains))
+    log_activity(user, "dns_scan_records", "domains", str(len(domains)), "read-only scan")
+    return {"ok": True, "truncated": truncated, "max_scan": max_scan, "results": results}
 
 
 # ==========================================
@@ -2847,7 +3077,13 @@ def merge_spf_record(cf_session, zone_id: str, root_domain: str, rel_name: str, 
     return smart_merge_spf_record(cf_session, zone_id, root_domain, rel_name, f"v=spf1 include:{include_domain} ~all", ttl=1)
 
 
-def ensure_single_dmarc(cf_session, zone_id: str, root_domain: str, dmarc_rel: str, dmarc_val: str):
+def ensure_single_dmarc(cf_session, zone_id: str, root_domain: str, dmarc_rel: str, dmarc_val: str,
+                        existing: str = "keep"):
+    """Create the DMARC TXT if none exists.
+
+    existing="keep"    -> a domain that already has DMARC is left exactly as it is (nothing added).
+    existing="replace" -> the existing DMARC is updated to dmarc_val (extra duplicate DMARC records removed).
+    """
     clean_root = root_domain.strip().rstrip(".").lower()
     clean_rel = dmarc_rel.strip().rstrip(".").lower()
     fqdn = clean_rel if clean_rel.endswith(f".{clean_root}") else f"{clean_rel}.{clean_root}"
@@ -2855,10 +3091,27 @@ def ensure_single_dmarc(cf_session, zone_id: str, root_domain: str, dmarc_rel: s
 
     try:
         r = cf_session.get(url, params={"type": "TXT", "name": fqdn, "per_page": 100}, timeout=TIMEOUT).json()
-        for rec in (r.get("result", []) if r.get("success") else []):
-            raw_c = _normalize_txt_content(rec.get("content", ""))
-            if rec.get("name", "").strip().rstrip(".").lower() == fqdn and raw_c.lower().startswith("v=dmarc1"):
-                return True, "DMARC Exists"
+        found = [
+            rec for rec in (r.get("result", []) if r.get("success") else [])
+            if rec.get("name", "").strip().rstrip(".").lower() == fqdn
+            and _normalize_txt_content(rec.get("content", "")).lower().startswith("v=dmarc1")
+        ]
+        if found and existing != "replace":
+            return True, "DMARC Kept (already exists)"
+        if found:
+            want = _normalize_txt_content(dmarc_val).replace(" ", "").lower()
+            first, extras = found[0], found[1:]
+            if _normalize_txt_content(first.get("content", "")).replace(" ", "").lower() != want:
+                ur = cf_session.put(f"{url}/{first['id']}", json={"type": "TXT", "name": fqdn, "content": format_cf_txt(dmarc_val),
+                                                                  "ttl": first.get("ttl", 1), "proxied": False}, timeout=TIMEOUT).json()
+                if not ur.get("success"):
+                    return False, (ur.get("errors") or [{}])[0].get("message", "DMARC replace failed")
+                note = "DMARC Replaced"
+            else:
+                note = "DMARC Already Matches"
+            for rec in extras:  # a domain must have only one DMARC record
+                cf_session.delete(f"{url}/{rec['id']}", timeout=TIMEOUT)
+            return True, note + (f" (+{len(extras)} duplicate removed)" if extras else "")
 
         cr = cf_session.post(url, json={"type": "TXT", "name": fqdn, "content": format_cf_txt(dmarc_val), "ttl": 1, "proxied": False}, timeout=TIMEOUT).json()
         if cr.get("success"):
@@ -2868,7 +3121,25 @@ def ensure_single_dmarc(cf_session, zone_id: str, root_domain: str, dmarc_rel: s
         return False, str(e)[:60]
 
 
-def cleanup_ses_dns_records(cf_session: requests.Session, zone_id: str, root_domain: str, host: str, mail_from_sub: str = "mail") -> str:
+SES_DNS_CLEANUP_TYPES = ("dkim", "mail_from", "dmarc", "spf")
+
+
+def cleanup_ses_dns_records(
+    cf_session: requests.Session,
+    zone_id: str,
+    root_domain: str,
+    host: str,
+    mail_from_sub: str = "mail",
+    record_types: set[str] | None = None,
+) -> str:
+    """Remove SES-related DNS records for `host` from Cloudflare.
+
+    record_types limits which kinds are touched (any of SES_DNS_CLEANUP_TYPES);
+    None means all of them (the original behaviour).
+    """
+    types = set(SES_DNS_CLEANUP_TYPES) if record_types is None else {t for t in record_types if t in SES_DNS_CLEANUP_TYPES}
+    if not types:
+        return "CF DNS Untouched (no record types selected)"
     clean_host = host.strip().rstrip(".").lower()
     url = f"https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records"
     deleted_items = []
@@ -2887,22 +3158,22 @@ def cleanup_ses_dns_records(cf_session: requests.Session, zone_id: str, root_dom
             rec_name = (rec.get("name") or "").strip().rstrip(".").lower()
             rec_content = _normalize_txt_content(rec.get("content", ""))
 
-            if rec_type == "CNAME" and rec_name.endswith(dkim_suffix) and "amazonses.com" in rec_content.lower():
+            if "dkim" in types and rec_type == "CNAME" and rec_name.endswith(dkim_suffix) and "amazonses.com" in rec_content.lower():
                 dr = cf_session.delete(f"{url}/{rec_id}", timeout=TIMEOUT).json()
                 if dr.get("success"):
                     deleted_items.append("DKIM CNAME")
 
-            elif mf_fqdn and rec_name == mf_fqdn and "amazonses.com" in rec_content.lower():
+            elif "mail_from" in types and mf_fqdn and rec_name == mf_fqdn and "amazonses.com" in rec_content.lower():
                 dr = cf_session.delete(f"{url}/{rec_id}", timeout=TIMEOUT).json()
                 if dr.get("success"):
                     deleted_items.append(f"MAIL FROM {rec_type}")
 
-            elif rec_type == "TXT" and rec_name == dmarc_fqdn and rec_content.lower().startswith("v=dmarc1"):
+            elif "dmarc" in types and rec_type == "TXT" and rec_name == dmarc_fqdn and rec_content.lower().startswith("v=dmarc1"):
                 dr = cf_session.delete(f"{url}/{rec_id}", timeout=TIMEOUT).json()
                 if dr.get("success"):
                     deleted_items.append("DMARC")
 
-            elif rec_type == "TXT" and rec_name == clean_host and rec_content.lower().startswith("v=spf1"):
+            elif "spf" in types and rec_type == "TXT" and rec_name == clean_host and rec_content.lower().startswith("v=spf1"):
                 parts = rec_content.split()
                 filtered = [p for p in parts if p.lower() != "include:amazonses.com"]
                 if len(filtered) < len(parts):
@@ -2929,7 +3200,356 @@ def cleanup_ses_dns_records(cf_session: requests.Session, zone_id: str, root_dom
     except Exception as e:
         return f"CF Cleanup Err: {str(e)[:50]}"
 
-    return f"CF Cleaned ({len(deleted_items)} changes)" if deleted_items else "No SES CF Records Found"
+    if not deleted_items:
+        return "No SES CF Records Found"
+    counts: dict[str, int] = {}
+    for item in deleted_items:
+        counts[item] = counts.get(item, 0) + 1
+    summary = ", ".join(f"{name} x{cnt}" if cnt > 1 else name for name, cnt in counts.items())
+    return f"CF Cleaned ({len(deleted_items)} changes: {summary})"
+
+
+def _ses_get_aws_account_id(ak: str, sk: str) -> str:
+    try:
+        sts = boto3.client("sts", aws_access_key_id=ak, aws_secret_access_key=sk)
+        return str((sts.get_caller_identity() or {}).get("Account") or "").strip()
+    except Exception:
+        return ""
+
+
+def _ses_find_identity_tenants(ses_client, region: str, aws_account_id: str, host: str) -> list[tuple[str, str]]:
+    """Return [(tenant_name, resource_arn), ...] for all SES tenants holding this email identity."""
+    found: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    id_arn = f"arn:aws:ses:{region}:{aws_account_id}:identity/{host}" if aws_account_id else ""
+
+    if id_arn and hasattr(ses_client, "list_resource_tenants"):
+        try:
+            ntok = None
+            for _ in range(10):
+                kw = {"ResourceArn": id_arn, "PageSize": 100}
+                if ntok:
+                    kw["NextToken"] = ntok
+                resp = ses_client.list_resource_tenants(**kw)
+                for rt in (resp.get("ResourceTenants") or []):
+                    tname = str(rt.get("TenantName") or "").strip()
+                    rarn = str(rt.get("ResourceArn") or id_arn).strip()
+                    if tname and (tname, rarn) not in seen:
+                        seen.add((tname, rarn))
+                        found.append((tname, rarn))
+                ntok = resp.get("NextToken")
+                if not ntok:
+                    break
+        except Exception:
+            pass
+
+    if not found and hasattr(ses_client, "list_tenants") and hasattr(ses_client, "list_tenant_resources"):
+        try:
+            suffix = f":identity/{host.lower()}"
+            t_tok = None
+            for _ in range(15):
+                tkw = {"PageSize": 100}
+                if t_tok:
+                    tkw["NextToken"] = t_tok
+                t_resp = ses_client.list_tenants(**tkw)
+                for t in (t_resp.get("Tenants") or []):
+                    tname = str(t.get("TenantName") or "").strip()
+                    if not tname:
+                        continue
+                    r_tok = None
+                    for _ in range(15):
+                        rkw = {"TenantName": tname, "PageSize": 100}
+                        if r_tok:
+                            rkw["NextToken"] = r_tok
+                        r_resp = ses_client.list_tenant_resources(**rkw)
+                        for res in (r_resp.get("TenantResources") or []):
+                            rarn = str(res.get("ResourceArn") or "").strip()
+                            if rarn.lower().endswith(suffix) and (tname, rarn) not in seen:
+                                seen.add((tname, rarn))
+                                found.append((tname, rarn))
+                        r_tok = r_resp.get("NextToken")
+                        if not r_tok:
+                            break
+                t_tok = t_resp.get("NextToken")
+                if not t_tok:
+                    break
+        except Exception:
+            pass
+
+    return found
+
+
+def _ses_delete_identity_with_cleanup(ses_client, region: str, aws_account_id: str, host: str) -> tuple[bool, str]:
+    """Delete an SESv2 email identity, automatically detaching associated SES tenants/config-set blockers on BadRequestException."""
+    try:
+        ses_client.delete_email_identity(EmailIdentity=host)
+        return True, "Deleted from AWS SES"
+    except Exception as first_err:
+        err_str = str(first_err)
+        low_err = err_str.lower()
+        if "notfoundexception" in low_err or "does not exist" in low_err or "not found" in low_err:
+            return True, "Not in SES (Already Removed)"
+
+        detached: list[str] = []
+        if "badrequest" in low_err or "tenant" in low_err or "associated" in low_err or "in use" in low_err:
+            pairs = _ses_find_identity_tenants(ses_client, region, aws_account_id, host)
+            for tname, rarn in pairs:
+                try:
+                    ses_client.delete_tenant_resource_association(TenantName=tname, ResourceArn=rarn)
+                    detached.append(tname)
+                except Exception:
+                    pass
+            if detached:
+                try:
+                    ses_client.delete_email_identity(EmailIdentity=host)
+                    return True, f"Deleted from AWS SES (Detached tenant: {', '.join(detached)})"
+                except Exception as second_err:
+                    err_str = str(second_err)
+                    low_err = err_str.lower()
+
+            if "configuration" in low_err and hasattr(ses_client, "put_email_identity_configuration_set_attributes"):
+                try:
+                    ses_client.put_email_identity_configuration_set_attributes(EmailIdentity=host)
+                    ses_client.delete_email_identity(EmailIdentity=host)
+                    suffix = f" + Detached tenant: {', '.join(detached)}" if detached else ""
+                    return True, f"Deleted from AWS SES (Cleared Config Set{suffix})"
+                except Exception as third_err:
+                    err_str = str(third_err)
+
+        return False, f"SES Delete Err: {err_str[:180]}"
+
+
+@app.post("/api/ses/inventory")
+async def ses_fetch_inventory(request: Request):
+    user, err = check_tab_permission(request, required_tab="ses", require_write=False)
+    if err:
+        return JSONResponse({"ok": False, "error": err}, status_code=403)
+    try:
+        data = await request.json()
+        if not isinstance(data, dict):
+            return JSONResponse({"ok": False, "error": "Invalid JSON object."}, status_code=400)
+        aws_key_id = str(data.get("aws_key_id") or "")
+        aws_ak = str(data.get("aws_access_key") or "")
+        aws_sk = str(data.get("aws_secret_key") or "")
+        aws_sec, _ = resolve_saved_key_secret(user, "ses", aws_key_id, {"ak": aws_ak, "sk": aws_sk})
+        ak = (aws_sec.get("ak") or aws_ak or "").strip() or DEFAULT_AWS_KEY
+        sk = (aws_sec.get("sk") or aws_sk or "").strip() or DEFAULT_AWS_SECRET
+        region = str(data.get("aws_region") or "us-east-1").strip() or "us-east-1"
+        if not ak or not sk:
+            return JSONResponse({"ok": False, "error": "Missing AWS SES credentials."}, status_code=400)
+
+        def _fetch_sync() -> dict:
+            ses = boto3.client("sesv2", region_name=region, aws_access_key_id=ak, aws_secret_access_key=sk)
+            acc = ses.get_account() or {}
+            quota = acc.get("SendQuota") or {}
+            account_info = {
+                "region": region,
+                "production": bool(acc.get("ProductionAccessEnabled")),
+                "sending_enabled": bool(acc.get("SendingEnabled", True)),
+                "enforcement_status": str(acc.get("EnforcementStatus") or "-"),
+                "max_24h_send": quota.get("Max24HourSend", 0),
+                "max_send_rate": quota.get("MaxSendRate", 0),
+                "sent_last_24h": quota.get("SentLast24Hours", 0),
+            }
+
+            # 1. Fetch email identities
+            identities: list[dict] = []
+            ntok = None
+            for _ in range(25):
+                kw = {"PageSize": 1000}
+                if ntok:
+                    kw["NextToken"] = ntok
+                ir = ses.list_email_identities(**kw)
+                for it in (ir.get("EmailIdentities") or []):
+                    identities.append({
+                        "identity": str(it.get("IdentityName") or "").strip(),
+                        "type": str(it.get("IdentityType") or "DOMAIN"),
+                        "sending_enabled": bool(it.get("SendingEnabled")),
+                        "verification_status": str(it.get("VerificationStatus") or "UNKNOWN"),
+                        "tenants": [],
+                    })
+                ntok = ir.get("NextToken")
+                if not ntok:
+                    break
+
+            # 2. Fetch tenants and their assigned identities/resources
+            tenants: list[dict] = []
+            id_to_tenants: dict[str, list[str]] = {}
+            if hasattr(ses, "list_tenants"):
+                try:
+                    t_tok = None
+                    for _ in range(20):
+                        tkw = {"PageSize": 100}
+                        if t_tok:
+                            tkw["NextToken"] = t_tok
+                        tr = ses.list_tenants(**tkw)
+                        for t in (tr.get("Tenants") or []):
+                            tname = str(t.get("TenantName") or "").strip()
+                            res_list: list[str] = []
+                            if tname and hasattr(ses, "list_tenant_resources"):
+                                try:
+                                    r_tok = None
+                                    for _ in range(20):
+                                        rkw = {"TenantName": tname, "PageSize": 100}
+                                        if r_tok:
+                                            rkw["NextToken"] = r_tok
+                                        rr = ses.list_tenant_resources(**rkw)
+                                        for res_item in (rr.get("TenantResources") or []):
+                                            rarn = str(res_item.get("ResourceArn") or "")
+                                            rname = rarn.rsplit("/", 1)[-1] if "/" in rarn else rarn
+                                            if rname:
+                                                res_list.append(rname)
+                                                if ":identity/" in rarn.lower():
+                                                    id_to_tenants.setdefault(rname.lower(), []).append(tname)
+                                        r_tok = rr.get("NextToken")
+                                        if not r_tok:
+                                            break
+                                except Exception:
+                                    pass
+                            cts = t.get("CreatedTimestamp")
+                            tenants.append({
+                                "tenant_name": tname,
+                                "tenant_id": str(t.get("TenantId") or ""),
+                                "sending_status": str(t.get("SendingStatus") or "ENABLED"),
+                                "created_at": str(cts)[:19] if cts else "",
+                                "resources_count": len(res_list),
+                                "resources": sorted(set(res_list)),
+                            })
+                        t_tok = tr.get("NextToken")
+                        if not t_tok:
+                            break
+                except Exception:
+                    pass
+
+            for row in identities:
+                row["tenants"] = sorted(set(id_to_tenants.get(row["identity"].lower(), [])))
+
+            # 3. Fetch configuration sets
+            config_sets: list[str] = []
+            try:
+                c_tok = None
+                for _ in range(10):
+                    ckw = {"PageSize": 100}
+                    if c_tok:
+                        ckw["NextToken"] = c_tok
+                    cr = ses.list_configuration_sets(**ckw)
+                    config_sets.extend([str(c) for c in (cr.get("ConfigurationSets") or []) if c])
+                    c_tok = cr.get("NextToken")
+                    if not c_tok:
+                        break
+            except Exception:
+                pass
+
+            identities.sort(key=lambda x: (x["type"], x["identity"]))
+            tenants.sort(key=lambda x: x["tenant_name"])
+            return {
+                "ok": True,
+                "account": account_info,
+                "identities": identities,
+                "tenants": tenants,
+                "configuration_sets": sorted(set(config_sets)),
+            }
+
+        return await asyncio.to_thread(_fetch_sync)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:220]}"}, status_code=200)
+
+
+@app.post("/api/ses/delete-selected")
+async def ses_delete_selected(request: Request):
+    user, err = check_tab_permission(request, required_tab="ses", require_write=True)
+    if err:
+        return JSONResponse({"ok": False, "error": err}, status_code=403)
+    try:
+        data = await request.json()
+        if not isinstance(data, dict):
+            return JSONResponse({"ok": False, "error": "Invalid JSON object."}, status_code=400)
+        aws_key_id = str(data.get("aws_key_id") or "")
+        aws_ak = str(data.get("aws_access_key") or "")
+        aws_sk = str(data.get("aws_secret_key") or "")
+        cf_key_id = str(data.get("cf_key_id") or "")
+        cf_api_token = str(data.get("api_token") or "")
+        cf_sec, _ = resolve_saved_key_secret(user, "cf", cf_key_id, {"token": cf_api_token})
+        aws_sec, _ = resolve_saved_key_secret(user, "ses", aws_key_id, {"ak": aws_ak, "sk": aws_sk})
+        cf_token = (cf_sec.get("token") or cf_api_token or "").strip() or DEFAULT_TOKEN
+        ak = (aws_sec.get("ak") or aws_ak or "").strip() or DEFAULT_AWS_KEY
+        sk = (aws_sec.get("sk") or aws_sk or "").strip() or DEFAULT_AWS_SECRET
+        region = str(data.get("aws_region") or "us-east-1").strip() or "us-east-1"
+        if not ak or not sk:
+            return JSONResponse({"ok": False, "error": "Missing AWS SES credentials."}, status_code=400)
+
+        identities = [str(x or "").strip() for x in (data.get("identities") or []) if str(x or "").strip()]
+        tenants = [str(x or "").strip() for x in (data.get("tenants") or []) if str(x or "").strip()]
+        delete_cf_dns = str(data.get("delete_cf_ses_dns", "")).lower() == "true"
+        detach_tenant_res = str(data.get("detach_tenant_resources", "true")).lower() == "true"
+        mail_from_sub = str(data.get("mail_from_sub") or "mail").strip() or "mail"
+        if not identities and not tenants:
+            return JSONResponse({"ok": False, "error": "Select at least one SES identity or tenant."}, status_code=400)
+
+        log_activity(user, "ses_delete_selected", "ses", f"id={len(identities)},ten={len(tenants)}", f"region={region}")
+
+        def _del_sync() -> dict:
+            ses = boto3.client("sesv2", region_name=region, aws_access_key_id=ak, aws_secret_access_key=sk)
+            aws_account_id = _ses_get_aws_account_id(ak, sk)
+            cf_session = create_session(cf_token) if (delete_cf_dns and cf_token) else None
+            cache = {}
+            results: list[dict] = []
+
+            for host in identities:
+                ok_id, id_msg = _ses_delete_identity_with_cleanup(ses, region, aws_account_id, host)
+                cf_note = "CF DNS Untouched"
+                if delete_cf_dns and cf_session and "." in host and "@" not in host:
+                    root_dom, _ = extract_root_and_sub(host)
+                    zid, _ = get_zone_cached(cf_session, root_dom, cache)
+                    if zid:
+                        cf_note = cleanup_ses_dns_records(cf_session, zid, root_dom, host, mail_from_sub)
+                    else:
+                        cf_note = "CF Zone Not Found"
+                results.append({
+                    "kind": "identity",
+                    "name": host,
+                    "ok": ok_id,
+                    "status": f"{id_msg} | {cf_note}",
+                })
+
+            for tname in tenants:
+                detached_cnt = 0
+                if detach_tenant_res and hasattr(ses, "list_tenant_resources") and hasattr(ses, "delete_tenant_resource_association"):
+                    try:
+                        r_tok = None
+                        for _ in range(20):
+                            rkw = {"TenantName": tname, "PageSize": 100}
+                            if r_tok:
+                                rkw["NextToken"] = r_tok
+                            rr = ses.list_tenant_resources(**rkw)
+                            for res_item in (rr.get("TenantResources") or []):
+                                rarn = str(res_item.get("ResourceArn") or "")
+                                if rarn:
+                                    ses.delete_tenant_resource_association(TenantName=tname, ResourceArn=rarn)
+                                    detached_cnt += 1
+                            r_tok = rr.get("NextToken")
+                            if not r_tok:
+                                break
+                    except Exception:
+                        pass
+                try:
+                    ses.delete_tenant(TenantName=tname)
+                    extra = f" (Detached {detached_cnt} resource(s))" if detached_cnt else ""
+                    results.append({"kind": "tenant", "name": tname, "ok": True, "status": f"Tenant Deleted{extra}"})
+                except Exception as exc:
+                    results.append({"kind": "tenant", "name": tname, "ok": False, "status": f"Tenant Delete Err: {str(exc)[:180]}"})
+
+            return {
+                "ok": True,
+                "total": len(results),
+                "passed": sum(1 for r in results if r["ok"]),
+                "failed": sum(1 for r in results if not r["ok"]),
+                "results": results,
+            }
+
+        return await asyncio.to_thread(_del_sync)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:220]}"}, status_code=200)
 
 
 @app.post("/api/bulk-ses-verify")
@@ -2938,6 +3558,11 @@ async def bulk_ses_verify(
     domains_text: str = Form(""),
     ses_mode: str = Form("enroll_and_verify"),
     delete_cf_ses_dns: str = Form(""),
+    ses_dns_types_ui: str = Form(""),
+    cf_del_dkim: str = Form(""),
+    cf_del_mail_from: str = Form(""),
+    cf_del_dmarc: str = Form(""),
+    cf_del_spf: str = Form(""),
     aws_access_key: str = Form(""),
     aws_secret_key: str = Form(""),
     aws_key_id: str = Form(""),
@@ -2948,6 +3573,7 @@ async def bulk_ses_verify(
     add_ses_dmarc: str = Form(""),
     dmarc_policy: str = Form("none"),
     dmarc_rua: str = Form(""),
+    dmarc_existing: str = Form("keep"),
     config_set_name: str = Form(""),
     sns_topic_arn: str = Form(""),
     poll_seconds: int = Form(0),
@@ -2961,7 +3587,19 @@ async def bulk_ses_verify(
     ak = (aws_sec.get("ak") or aws_access_key or "").strip() or DEFAULT_AWS_KEY
     sk = (aws_sec.get("sk") or aws_secret_key or "").strip() or DEFAULT_AWS_SECRET
 
-    need_cf = (ses_mode == "enroll_and_verify") or (ses_mode == "delete_domains" and delete_cf_ses_dns == "true")
+    # Which SES record types to remove from Cloudflare on delete. Older clients that don't
+    # send the per-type picker (no ses_dns_types_ui marker) keep the original "all types" behaviour.
+    if ses_dns_types_ui == "1":
+        cf_cleanup_types = {
+            t for t, flag in (
+                ("dkim", cf_del_dkim), ("mail_from", cf_del_mail_from),
+                ("dmarc", cf_del_dmarc), ("spf", cf_del_spf),
+            ) if flag == "true"
+        }
+    else:
+        cf_cleanup_types = set(SES_DNS_CLEANUP_TYPES)
+    cf_cleanup_on = delete_cf_ses_dns == "true" and bool(cf_cleanup_types)
+    need_cf = (ses_mode == "enroll_and_verify") or (ses_mode == "delete_domains" and cf_cleanup_on)
     if (need_cf and not cf_token) or not ak or not sk:
         async def err_stream():
             yield f"data: {json.dumps({'error': 'Missing Cloudflare Token or AWS SES Credentials'})}\n\n"
@@ -2978,6 +3616,7 @@ async def bulk_ses_verify(
     ses = boto3.client("sesv2", region_name=region, aws_access_key_id=ak, aws_secret_access_key=sk)
     ses_v1 = boto3.client("ses", region_name=region, aws_access_key_id=ak, aws_secret_access_key=sk)
     acc_info = ses.get_account()
+    aws_account_id = _ses_get_aws_account_id(ak, sk) if ses_mode == "delete_domains" else ""
     prod_label = "Production" if acc_info.get("ProductionAccessEnabled") else "Sandbox"
     cf_session = create_session(cf_token) if cf_token else None
     cache = {}
@@ -2987,23 +3626,17 @@ async def bulk_ses_verify(
         root_domain, _ = extract_root_and_sub(host)
         try:
             if ses_mode == "delete_domains":
-                ses_msg = "Deleted from AWS SES"
-                ses_ok = True
-                try:
-                    ses.delete_email_identity(EmailIdentity=host)
-                except ses.exceptions.NotFoundException:
-                    ses_msg = "Not in SES (Already Removed)"
-                except Exception as del_err:
-                    ses_msg = f"SES Delete Err: {str(del_err)[:65]}"
-                    ses_ok = False
+                ses_ok, ses_msg = _ses_delete_identity_with_cleanup(ses, region, aws_account_id, host)
 
                 cf_note = "CF DNS Untouched"
                 acc_label = f"AWS SES ({prod_label})"
-                if delete_cf_ses_dns == "true" and cf_session:
+                if delete_cf_ses_dns == "true" and not cf_cleanup_types:
+                    cf_note = "CF DNS Untouched (no record types selected)"
+                elif cf_cleanup_on and cf_session:
                     zone_id, cf_acc = get_zone_cached(cf_session, root_domain, cache)
                     if zone_id:
                         acc_label = cf_acc
-                        cf_note = cleanup_ses_dns_records(cf_session, zone_id, root_domain, host, mail_from_sub)
+                        cf_note = cleanup_ses_dns_records(cf_session, zone_id, root_domain, host, mail_from_sub, cf_cleanup_types)
                     else:
                         cf_note = "CF Zone Not Found"
 
@@ -3011,7 +3644,7 @@ async def bulk_ses_verify(
                     "index": idx, "total": total, "domain": host, "account": acc_label,
                     "target": f"SES Delete ({region})",
                     "result": f"{ses_msg} | {cf_note}",
-                    "extra": "DNS Cleaned" if delete_cf_ses_dns == "true" else "SES Only",
+                    "extra": ("DNS Cleaned: " + ", ".join(sorted(cf_cleanup_types))) if cf_cleanup_on else "SES Only",
                     "ok": ses_ok,
                 }
 
@@ -3089,8 +3722,16 @@ async def bulk_ses_verify(
                 rua_clean = dmarc_rua.strip()
                 if rua_clean and not rua_clean.startswith("mailto:"):
                     rua_clean = f"mailto:{rua_clean}"
-                dmarc_val = f"v=DMARC1; p={dmarc_policy}; rua={rua_clean};" if rua_clean else f"v=DMARC1; p={dmarc_policy};"
-                ok_dmarc, dmarc_note = ensure_single_dmarc(cf_session, zone_id, root_domain, dmarc_rel, dmarc_val)
+                policy = (dmarc_policy or "none").strip().lower()
+                if policy == "amazon":
+                    # Exact record the Amazon SES console shows under "Publish DNS records" (no rua).
+                    dmarc_val = "v=DMARC1; p=none;"
+                else:
+                    if policy not in ("none", "quarantine", "reject"):
+                        policy = "none"
+                    dmarc_val = f"v=DMARC1; p={policy}; rua={rua_clean};" if rua_clean else f"v=DMARC1; p={policy};"
+                ok_dmarc, dmarc_note = ensure_single_dmarc(cf_session, zone_id, root_domain, dmarc_rel, dmarc_val,
+                                                           existing="replace" if dmarc_existing == "replace" else "keep")
                 if ok_dmarc:
                     records_summary.append(dmarc_note)
 
@@ -3223,7 +3864,7 @@ async def bulk_auto_renew(request: Request):
         raw_text = data.get("domains_text", "") or ""
         seen = set()
         domains = []
-        for line in raw_text.replace(",", "\n").splitlines():
+        for line in raw_text.replace("\\r\\n", "\n").replace("\\n", "\n").replace(",", "\n").splitlines():
             d = (
                 line.strip()
                 .lower()
@@ -8029,8 +8670,14 @@ AUTO_NICHE_SEEDS = [
 ]
 
 
-def _pick_auto_niche_seed(domain: str, batch_idx: int = 0) -> dict:
-    return AUTO_NICHE_SEEDS[batch_idx % len(AUTO_NICHE_SEEDS)]
+def _pick_auto_niche_seed(domain: str, batch_idx: int = 0, website_type: str = "") -> dict:
+    """Unique copy for a domain whose name has no industry keyword.
+
+    The niche fits the chosen website type (a Technology site is not turned into an architecture
+    studio) and differs for each position in the batch; the copy itself is composed per domain.
+    """
+    niche = _site_composer.pick_niche(domain, batch_idx=batch_idx, website_type=website_type)
+    return _site_composer.compose_seed(domain, _humanize_brand(domain), niche, salt=str(batch_idx))
 
 
 def _analyze_domain_profile(
@@ -8083,12 +8730,10 @@ def _analyze_domain_profile(
         matched_hits = best_score
         if best_score > 0:
             resolved_industry = best_ind
-            for ns in AUTO_NICHE_SEEDS:
-                if ns["industry"] == best_ind:
-                    niche_seed = ns
-                    break
+            if _site_composer.resolve_niche(best_ind):
+                niche_seed = _site_composer.compose_seed(domain, _humanize_brand(domain), best_ind, salt=str(batch_idx))
         else:
-            niche_seed = _pick_auto_niche_seed(domain, batch_idx=batch_idx)
+            niche_seed = _pick_auto_niche_seed(domain, batch_idx=batch_idx, website_type=website_type)
             resolved_industry = niche_seed["industry"]
             bucket = niche_seed["bucket"]
     else:
@@ -8097,10 +8742,8 @@ def _analyze_domain_profile(
             if ind_k == ind_mode:
                 bucket = b_key
                 break
-        for ns in AUTO_NICHE_SEEDS:
-            if ns["industry"] == ind_mode:
-                niche_seed = ns
-                break
+        if _site_composer.resolve_niche(ind_mode):
+            niche_seed = _site_composer.compose_seed(domain, _humanize_brand(domain), ind_mode, salt=str(batch_idx))
         matched_hits = 2
 
     if resolved_industry in ("technology_saas", "clean_energy_systems"):
@@ -8306,16 +8949,348 @@ GEMINI_AUTO_TYPE_ROTATION = [
 
 
 import threading as _threading
+import site_composer as _site_composer
 
 _GEMINI_ENDPOINT_CACHE: dict[str, tuple[str, str]] = {}
 _GEMINI_MODELS_CACHE: dict[str, tuple[float, list[str], bool]] = {}
-_GEMINI_BATCH_SEM = _threading.Semaphore(3)
+# How many AI page generations run at the same time (each takes ~30-90s). 8 stays under the
+# free-tier 10 requests/minute limit; paid keys allow far more. Override with OCC_AI_PARALLEL.
+_AI_PARALLEL = max(1, min(int(os.environ.get("OCC_AI_PARALLEL") or 8), 32))
+_GEMINI_BATCH_SEM = _threading.Semaphore(_AI_PARALLEL)
+# Own thread pool for S3 site building, so a big batch isn't capped by (or doesn't block) the
+# default asyncio pool, which is only cpu_count+4 threads.
+_S3_SITE_POOL = ThreadPoolExecutor(max_workers=24, thread_name_prefix="s3-site")
+# (key_hash, provider, model) -> expiry time. Models that answered 404/429/400 are skipped for a
+# while so every domain in a batch does not re-try the same dead models one by one.
+_GEMINI_BAD_MODELS: dict[tuple[str, str, str], float] = {}
+# (provider_kind, model) -> index of the thinking setting that model accepted (see _call_gemini_generate_content)
+_GEMINI_THINKING_OK: dict = {}
+_GEMINI_BAD_MODEL_TTL = 600
+
+
+def _gemini_close_truncated_html(txt: str) -> str:
+    """Make a cut-off (MAX_TOKENS) page usable: close any open <style>/<script>, then body/html."""
+    low = txt.lower()
+    tail = ""
+    if low.rfind("<style") > low.rfind("</style>"):
+        tail += "\n</style>\n</head><body>"
+    if low.rfind("<script") > low.rfind("</script>"):
+        tail += "\n</script>"
+    if "</body>" not in low:
+        tail += "\n</body>"
+    tail += "\n</html>"
+    return txt + tail
+
+
+# ---------------------------------------------------------------------------
+# Multi-provider AI (Tab 8): Gemini (above) + Claude + OpenAI-compatible APIs
+# ---------------------------------------------------------------------------
+AI_PROVIDERS: dict[str, dict] = {
+    "gemini": {"label": "Google Gemini", "env": "GEMINI_API_KEY"},
+    "claude": {
+        "label": "Anthropic Claude",
+        "env": "ANTHROPIC_API_KEY",
+        "default_model": "claude-opus-5-5",
+        "models": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
+    },
+    "openai": {"label": "OpenAI (ChatGPT)", "env": "OPENAI_API_KEY", "base": "https://api.openai.com/v1"},
+    "deepseek": {
+        "label": "DeepSeek",
+        "env": "DEEPSEEK_API_KEY",
+        "base": "https://api.deepseek.com/v1",
+        "default_model": "deepseek-chat",
+    },
+    "groq": {"label": "Groq", "env": "GROQ_API_KEY", "base": "https://api.groq.com/openai/v1"},
+    "openrouter": {
+        "label": "OpenRouter",
+        "env": "OPENROUTER_API_KEY",
+        "base": "https://openrouter.ai/api/v1",
+        "default_model": "openrouter/auto",
+    },
+    "mistral": {
+        "label": "Mistral AI",
+        "env": "MISTRAL_API_KEY",
+        "base": "https://api.mistral.ai/v1",
+        "default_model": "mistral-large-latest",
+    },
+    "xai": {"label": "xAI Grok", "env": "XAI_API_KEY", "base": "https://api.x.ai/v1"},
+}
+# Claude models that accept server-side refusal fallbacks ("default" routing).
+_CLAUDE_FALLBACK_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5"}
+_AI_MODELS_CACHE: dict[str, tuple[float, list[str]]] = {}
+_AI_BATCH_SEM = _threading.Semaphore(_AI_PARALLEL)
+_AI_SYSTEM_PROMPT = (
+    "You are an expert web designer and frontend engineer. You answer with ONE complete, valid, "
+    "single-file HTML5 document (inline CSS and JS) and nothing else: no markdown fences, no notes."
+)
+
+
+def _ai_provider_key(provider: str, api_key: str) -> str:
+    cfg = AI_PROVIDERS.get(provider) or {}
+    return (api_key or os.environ.get(cfg.get("env") or "", "") or "").strip()
+
+
+def _ai_http_json(method: str, url: str, api_key: str, body: dict | None = None, timeout: int = 30, provider: str = ""):
+    """Small urllib helper for the OpenAI-compatible providers. Returns (status, json|None, error_text)."""
+    import ssl
+    import urllib.request
+    import urllib.error
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        # Some providers sit behind Cloudflare, which blocks Python's default User-Agent (error 1010).
+        "User-Agent": "OperationsControlCenter/1.0 (+https://localhost)",
+    }
+    if provider == "openrouter":
+        headers["X-Title"] = "Operations Control Center"
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl.create_default_context()) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8", errors="replace")), ""
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", errors="replace")
+        msg = raw[:300]
+        try:
+            j = json.loads(raw)
+            err = j.get("error")
+            if isinstance(err, dict):
+                msg = err.get("message") or msg
+            elif isinstance(err, str):
+                msg = err
+            elif j.get("message"):
+                msg = str(j.get("message"))
+        except Exception:
+            pass
+        return e.code, None, f"HTTP {e.code}: {str(msg)[:240]}"
+    except Exception as exc:
+        return 0, None, str(exc)[:240]
+
+
+def _ai_version_key(model_id: str) -> tuple:
+    nums = re.findall(r"\d+(?:\.\d+)?", model_id)
+    return tuple(float(n) for n in nums[:3]) or (0.0,)
+
+
+def _ai_list_models(provider: str, api_key: str) -> tuple[list[str], str]:
+    """Model ids this key can use (OpenAI-compatible /models). Cached 10 minutes."""
+    import time as _time
+
+    cfg = AI_PROVIDERS.get(provider) or {}
+    if provider == "claude":
+        return list(cfg.get("models") or []), ""
+    base = cfg.get("base")
+    if not base:
+        return [], "Unknown provider."
+    ck = provider + ":" + hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+    hit = _AI_MODELS_CACHE.get(ck)
+    if hit and _time.time() - hit[0] < 600:
+        return list(hit[1]), ""
+    st, data, err = _ai_http_json("GET", f"{base}/models", api_key, timeout=20, provider=provider)
+    if st != 200 or not isinstance(data, dict):
+        return [], err or f"HTTP {st}"
+    ids = [str(m.get("id")) for m in (data.get("data") or []) if isinstance(m, dict) and m.get("id")]
+    skip = ("embed", "whisper", "tts", "audio", "realtime", "image", "dall-e", "moderation", "transcribe",
+            "search", "guard", "vision", "ocr", "codex", "babbage", "davinci", "instruct", "computer-use", "speech")
+    chat_ids = [m for m in ids if not any(s in m.lower() for s in skip)]
+    if provider == "openai":
+        chat_ids = [m for m in chat_ids if m.lower().startswith(("gpt-", "o"))]
+    if provider == "xai":
+        chat_ids = [m for m in chat_ids if "grok" in m.lower()]
+    _AI_MODELS_CACHE[ck] = (_time.time(), chat_ids)
+    return chat_ids, ""
+
+
+def _ai_pick_model(provider: str, models: list[str]) -> str:
+    cfg = AI_PROVIDERS.get(provider) or {}
+    default = cfg.get("default_model") or ""
+    if default and (not models or default in models or provider in ("openrouter", "claude")):
+        return default
+    if not models:
+        return default
+
+    def rank(m: str):
+        low = m.lower()
+        small = any(s in low for s in ("nano", "mini", "small", "tiny", "8b", "1b", "3b", "lite"))
+        dated = bool(re.search(r"\d{4}-\d{2}-\d{2}|\d{4}$", low))
+        preview = "preview" in low or "beta" in low
+        pref = 0
+        if provider == "groq" and "versatile" in low:
+            pref = -1
+        return (pref, small, preview, dated, tuple(-x for x in _ai_version_key(m)))
+
+    return sorted(models, key=rank)[0]
+
+
+def _ai_claude_generate(api_key: str, model: str, prompt: str, max_tokens: int, timeout: int, test_only: bool = False):
+    """Claude via the official Anthropic SDK. Returns (text, stop_reason, used_model, error)."""
+    try:
+        import anthropic
+    except ImportError:
+        return "", "", model, "The 'anthropic' package is not installed on the server (pip install anthropic)."
+
+    client = anthropic.Anthropic(api_key=api_key or None, timeout=float(timeout), max_retries=1)
+    kwargs: dict = {
+        "model": model,
+        "max_tokens": max_tokens,
+        "system": _AI_SYSTEM_PROMPT if not test_only else "Reply briefly.",
+        "messages": [{"role": "user", "content": prompt}],
+        "output_config": {"effort": "low" if test_only else ("high" if model.startswith("claude-fable") else "medium")},
+    }
+    if model in _CLAUDE_FALLBACK_MODELS:
+        kwargs["betas"] = ["server-side-fallback-2026-07-01"]
+        kwargs["fallbacks"] = "default"
+    try:
+        # Streaming: a full website is a long answer and would hit HTTP timeouts otherwise.
+        with client.beta.messages.stream(**kwargs) as stream:
+            msg = stream.get_final_message()
+    except anthropic.AuthenticationError:
+        return "", "", model, "Claude: invalid API key (401). Create one at console.anthropic.com → API Keys."
+    except anthropic.PermissionDeniedError as e:
+        return "", "", model, f"Claude: key not allowed to use {model} (403): {getattr(e, 'message', e)}"[:300]
+    except anthropic.NotFoundError:
+        return "", "", model, f"Claude: model '{model}' not found for this key (404)."
+    except anthropic.RateLimitError as e:
+        return "", "", model, f"Claude: rate limit / quota reached (429): {getattr(e, 'message', e)}"[:300]
+    except anthropic.BadRequestError as e:
+        m = str(getattr(e, "message", e))
+        if "credit" in m.lower() or "billing" in m.lower():
+            return "", "", model, "Claude: the account has no API credit. Add credit at console.anthropic.com → Billing."
+        return "", "", model, f"Claude: bad request (400): {m}"[:300]
+    except anthropic.APIStatusError as e:
+        return "", "", model, f"Claude API error {e.status_code}: {getattr(e, 'message', e)}"[:300]
+    except anthropic.APITimeoutError:
+        return "", "", model, f"Claude did not finish within {timeout}s."
+    except anthropic.APIConnectionError as e:
+        return "", "", model, f"Claude: network error ({e})"[:300]
+
+    stop = str(getattr(msg, "stop_reason", "") or "")
+    if stop == "refusal":
+        cat = getattr(getattr(msg, "stop_details", None), "category", None)
+        return "", stop, model, f"Claude declined this request (refusal{', ' + str(cat) if cat else ''})."
+    text = "".join(getattr(b, "text", "") for b in (msg.content or []) if getattr(b, "type", "") == "text")
+    return text, stop, str(getattr(msg, "model", "") or model), ""
+
+
+def _ai_openai_compat_generate(provider: str, api_key: str, model: str, prompt: str, max_tokens: int, timeout: int):
+    """OpenAI / DeepSeek / Groq / OpenRouter / Mistral / xAI chat completions. Returns (text, finish, model, error)."""
+    base = (AI_PROVIDERS.get(provider) or {}).get("base")
+    tok_field = "max_completion_tokens" if provider == "openai" else "max_tokens"
+    last_err = ""
+    for limit in (max_tokens, 8192):
+        body = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": _AI_SYSTEM_PROMPT},
+                {"role": "user", "content": prompt},
+            ],
+            tok_field: limit,
+        }
+        st, data, err = _ai_http_json("POST", f"{base}/chat/completions", api_key, body, timeout=timeout, provider=provider)
+        if st == 200 and isinstance(data, dict):
+            choices = data.get("choices") or []
+            if not choices:
+                return "", "", model, f"{AI_PROVIDERS[provider]['label']}: empty answer."
+            ch = choices[0] or {}
+            content = (ch.get("message") or {}).get("content") or ""
+            if isinstance(content, list):
+                content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
+            return str(content), str(ch.get("finish_reason") or ""), str(data.get("model") or model), ""
+        last_err = err
+        low = (err or "").lower()
+        # Some models cap output lower than we ask: retry once with a smaller limit.
+        if st == 400 and limit != 8192 and ("token" in low or "max" in low):
+            continue
+        break
+    label = AI_PROVIDERS.get(provider, {}).get("label", provider)
+    if last_err.startswith("HTTP 401"):
+        return "", "", model, f"{label}: invalid API key (401)."
+    if last_err.startswith("HTTP 402"):
+        return "", "", model, f"{label}: no credit / payment required (402). Add credit to the account."
+    if last_err.startswith("HTTP 429"):
+        return "", "", model, f"{label}: rate limit or quota reached (429). {last_err[9:]}"[:300]
+    if last_err.startswith("HTTP 404"):
+        return "", "", model, f"{label}: model '{model}' not found for this key (404)."
+    return "", "", model, f"{label}: {last_err}"[:300]
+
+
+def _ai_generate_html(provider: str, api_key: str, model: str, prompt: str, timeout: int = 240) -> tuple[str | None, str, str]:
+    """Generate a website with a non-Gemini provider. Returns (html|None, used_model, error)."""
+    label = AI_PROVIDERS.get(provider, {}).get("label", provider)
+    key = _ai_provider_key(provider, api_key)
+    if not key and provider != "claude":
+        return None, "", f"No {label} API key entered."
+    model = (model or "").strip()
+    if not model:
+        models, _ = _ai_list_models(provider, key) if provider != "claude" else ([], "")
+        model = _ai_pick_model(provider, models)
+    if not model:
+        return None, "", f"{label}: could not find a model for this key — type a model name in the Model box."
+
+    with _AI_BATCH_SEM:  # a few at a time, so a big batch does not trip the provider's rate limit
+        if provider == "claude":
+            text, finish, used, err = _ai_claude_generate(key, model, prompt, 64000, timeout)
+        else:
+            text, finish, used, err = _ai_openai_compat_generate(provider, key, model, prompt, 16000, timeout)
+    if err:
+        return None, used or model, err
+
+    txt = re.sub(r"^```(?:html)?\s*|\s*```$", "", (text or "").strip(), flags=re.I | re.S).strip()
+    start = txt.lower().find("<!doctype")
+    if start < 0:
+        start = txt.lower().find("<html")
+    if start > 0:
+        txt = txt[start:]
+    low = txt.lower()
+    truncated = finish in ("max_tokens", "length", "MAX_TOKENS")
+    if "</html>" not in low and "<body" in low and len(txt) >= 4000:
+        txt = _gemini_close_truncated_html(txt)
+        low = txt.lower()
+    if "<html" not in low or "</html>" not in low or len(txt) < 1200:
+        why = "cut off (output limit)" if truncated else "no full <html> page in the answer"
+        return None, used, f"{label} ({used}): incomplete HTML ({len(txt)} chars, {why})."
+    if "<!doctype html>" not in low:
+        txt = "<!DOCTYPE html>\n" + txt
+    return txt, used, ""
+
+
+def _ai_test_connection(provider: str, api_key: str, model: str = "") -> dict:
+    label = AI_PROVIDERS.get(provider, {}).get("label", provider)
+    key = _ai_provider_key(provider, api_key)
+    if not key and provider != "claude":
+        return {"ok": False, "connected": False, "reason": f"No {label} API key entered."}
+    prefix = f"{key[:6]}..." if len(key) > 6 else "(server credentials)"
+    models: list[str] = []
+    if provider != "claude":
+        models, lerr = _ai_list_models(provider, key)
+        if lerr and not model:
+            return {"ok": False, "connected": False, "reason": f"Not connected ({prefix}) — {label}: {lerr}"}
+    use_model = (model or "").strip() or _ai_pick_model(provider, models)
+    if not use_model:
+        return {"ok": False, "connected": False, "reason": f"{label}: key works but no chat model found — type one in the Model box.", "models": models}
+    if provider == "claude":
+        text, _, used, err = _ai_claude_generate(key, use_model, "Reply with OK", 1024, 60, test_only=True)
+    else:
+        text, _, used, err = _ai_openai_compat_generate(provider, key, use_model, "Reply with OK", 64, 60)
+    if err:
+        return {"ok": False, "connected": False, "reason": f"Not connected ({prefix}) — {err}"}
+    return {
+        "ok": True,
+        "connected": True,
+        "model": f"{label} • {used or use_model}",
+        "reason": f"Connected via {label} ({prefix}).",
+        "models": (models or AI_PROVIDERS.get(provider, {}).get("models", []))[:150],
+    }
 
 
 def _get_gemini_models_to_try() -> list[str]:
     env_model = (os.environ.get("GEMINI_MODEL") or "").strip()
     candidates = [
         env_model,
+        "gemini-flash-latest",
+        "gemini-flash-lite-latest",
         "gemini-2.5-flash",
         "gemini-2.5-flash-lite",
         "gemini-2.0-flash",
@@ -8410,8 +9385,15 @@ def _call_gemini_generate_content(
     payload: dict,
     timeout: int = 45,
     html_validator: bool = False,
+    max_attempts: int = 0,
+    total_budget_s: float = 0,
+    preferred_model: str = "",
 ) -> tuple[dict | None, str, str, str]:
-    """Call Gemini API across Google AI Studio and Vertex AI Express endpoints."""
+    """Call Gemini API across Google AI Studio and Vertex AI Express endpoints.
+
+    max_attempts / total_budget_s cap how many models are tried and for how long in total
+    (0 = no cap), so one slow domain cannot hold the whole deploy for many minutes.
+    """
     import ssl
     import urllib.parse
     import urllib.request
@@ -8430,7 +9412,7 @@ def _call_gemini_generate_content(
     studio_models = []
     seed_studio = [*discovered, *static_models] if not (studio_auth_ok and discovered) else [
         *discovered,
-        *[m for m in static_models[:3] if m not in discovered],
+        *[m for m in static_models[:4] if m not in discovered],
     ]
     for m in seed_studio:
         if m and m not in studio_models:
@@ -8465,12 +9447,56 @@ def _call_gemini_generate_content(
     skip_vertex = False
     skip_studio = False
 
+    now = _time.time()
+    for bad_key in [k for k, exp in _GEMINI_BAD_MODELS.items() if exp < now]:
+        _GEMINI_BAD_MODELS.pop(bad_key, None)
+    # Never drop models: just try recently-failed ones last, so one bad answer can't lock the key out.
+    attempts = [a for a in attempts if (key_hash, a[0], a[1]) not in _GEMINI_BAD_MODELS] + [
+        a for a in attempts if (key_hash, a[0], a[1]) in _GEMINI_BAD_MODELS
+    ]
+    pref = (preferred_model or "").strip().removeprefix("models/")
+    if pref:
+        # The model typed in Tab 8's Model box goes first.
+        pref_kind = "vertex_express" if (api_key.startswith("AQ.") and not studio_auth_ok) else "gemini_studio"
+        attempts = [(pref_kind, pref)] + [a for a in attempts if a != (pref_kind, pref)]
+
+    def _mark_bad(kind: str, model: str, ttl: float = _GEMINI_BAD_MODEL_TTL):
+        _GEMINI_BAD_MODELS[(key_hash, kind, model)] = _time.time() + ttl
+
+    quota_ids: set[str] = set()
+    retry_secs: list[float] = []
+    busy_retry_at: dict[tuple[str, str], float] = {}
+    busy_tries: dict[tuple[str, str], int] = {}
+    busy_models: list[str] = []
+
     with _GEMINI_BATCH_SEM:
+        started_at = _time.time()
+        tried = 0
         for provider_kind, model_name in attempts:
             if provider_kind == "vertex_express" and skip_vertex:
                 continue
             if provider_kind == "gemini_studio" and skip_studio:
                 continue
+            if max_attempts and tried >= max_attempts:
+                break
+            elapsed = _time.time() - started_at
+            if total_budget_s and elapsed >= total_budget_s - 5:
+                break
+            # A model that was busy (HTTP 503 "high demand") is retried once or twice after a pause.
+            wait_until = busy_retry_at.get((provider_kind, model_name), 0)
+            if wait_until:
+                pause = wait_until - _time.time()
+                if total_budget_s:
+                    pause = min(pause, total_budget_s - 10 - (_time.time() - started_at))
+                if pause > 0:
+                    _time.sleep(pause)
+                elapsed = _time.time() - started_at
+                if total_budget_s and elapsed >= total_budget_s - 5:
+                    break
+            tried += 1
+            call_timeout = timeout
+            if total_budget_s:
+                call_timeout = max(10, min(timeout, int(total_budget_s - elapsed)))
 
             q_model = urllib.parse.quote(model_name, safe="")
             if provider_kind == "vertex_express":
@@ -8481,74 +9507,194 @@ def _call_gemini_generate_content(
                 provider_label = "Gemini AI Studio"
 
             req_payload = dict(payload)
-            if (
-                "2.5" in model_name
+            low_model = model_name.lower()
+            # Flash models "think" before answering; for a long HTML page that thinking eats the
+            # output budget (cut-off pages) and adds a lot of time. Turn it off for flash models.
+            add_thinking_off = (
+                ("2.5" in low_model or "flash" in low_model)
+                and "pro" not in low_model
+                and "gemma" not in low_model
                 and isinstance(req_payload.get("generationConfig"), dict)
                 and int(req_payload["generationConfig"].get("maxOutputTokens") or 0) > 512
-            ):
-                gc = dict(req_payload["generationConfig"])
-                gc.setdefault("thinkingConfig", {"thinkingBudget": 0})
-                req_payload["generationConfig"] = gc
-            req_bytes = json.dumps(req_payload).encode("utf-8")
+            )
+            # Thinking settings to try, in order. Gemini 2.5 accepts thinkingBudget=0 (thinking off);
+            # newer models behind the "-latest" aliases may reject it with a bare "invalid argument"
+            # and want thinkingLevel instead; as a last resort send no thinking setting at all.
+            # The variant that worked is remembered per model so later domains skip failed ones.
+            thinking_variants: list = [None]
+            if add_thinking_off:
+                thinking_variants = [{"thinkingBudget": 0}, {"thinkingLevel": "low"}, None]
+                known = _GEMINI_THINKING_OK.get((provider_kind, model_name))
+                if known is not None and known in range(len(thinking_variants)):
+                    thinking_variants = thinking_variants[known:]
+            base_gc = dict(req_payload.get("generationConfig") or {})
+            base_gc.pop("thinkingConfig", None)
 
-            try:
-                req = urllib.request.Request(
-                    endpoint,
-                    data=req_bytes,
-                    headers={
-                        "Content-Type": "application/json",
-                        "x-goog-api-key": api_key,
-                    },
-                    method="POST",
-                )
-                with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
-                    raw = json.loads(resp.read().decode("utf-8", errors="replace"))
-                candidates = raw.get("candidates") or []
-                if not candidates:
-                    err_item = (200, model_name, f"{provider_label} ({model_name}): empty candidates")
-                    (vertex_errors if provider_kind == "vertex_express" else studio_errors).append(err_item)
-                    if cached == (provider_kind, model_name):
-                        _GEMINI_ENDPOINT_CACHE.pop(key_hash, None)
-                    continue
-                if html_validator:
-                    parts = (candidates[0].get("content") or {}).get("parts") or []
-                    txt = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
-                    txt = re.sub(r"^```(?:html)?\s*|\s*```$", "", txt, flags=re.I | re.S).strip()
-                    low = txt.lower()
-                    if "<html" not in low or "</html>" not in low or len(txt) < 1200:
-                        err_item = (200, model_name, f"{provider_label} ({model_name}): incomplete HTML ({len(txt)} chars)")
+            for thinking_try, think_cfg in enumerate(thinking_variants):
+                gc = dict(base_gc)
+                if think_cfg is not None:
+                    gc["thinkingConfig"] = dict(think_cfg)
+                req_payload["generationConfig"] = gc
+                req_bytes = json.dumps(req_payload).encode("utf-8")
+                retry_without_thinking = False
+                try:
+                    req = urllib.request.Request(
+                        endpoint,
+                        data=req_bytes,
+                        headers={
+                            "Content-Type": "application/json",
+                            "x-goog-api-key": api_key,
+                        },
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=call_timeout, context=ctx) as resp:
+                        raw = json.loads(resp.read().decode("utf-8", errors="replace"))
+                    candidates = raw.get("candidates") or []
+                    if not candidates:
+                        block = ((raw.get("promptFeedback") or {}).get("blockReason")) or "empty candidates"
+                        err_item = (200, model_name, f"{provider_label} ({model_name}): {block}")
                         (vertex_errors if provider_kind == "vertex_express" else studio_errors).append(err_item)
                         if cached == (provider_kind, model_name):
                             _GEMINI_ENDPOINT_CACHE.pop(key_hash, None)
-                        continue
-                _GEMINI_ENDPOINT_CACHE[key_hash] = (provider_kind, model_name)
-                return raw, model_name, provider_label, ""
-            except urllib.error.HTTPError as e:
-                if cached == (provider_kind, model_name):
-                    _GEMINI_ENDPOINT_CACHE.pop(key_hash, None)
-                try:
-                    err_body = json.loads(e.read().decode("utf-8", errors="replace"))
-                    msg = ((err_body.get("error") or {}).get("message")) or f"HTTP {e.code}"
-                except Exception:
-                    msg = f"HTTP {e.code}"
-                err_item = (int(e.code), model_name, f"{provider_label} ({model_name}): {msg[:150]}")
-                if provider_kind == "vertex_express":
-                    vertex_errors.append(err_item)
-                    if e.code in (401, 403):
-                        skip_vertex = True
-                else:
-                    studio_errors.append(err_item)
-                    if e.code in (401, 403) or "api key not valid" in msg.lower():
-                        skip_studio = True
-            except Exception as exc:
-                if cached == (provider_kind, model_name):
-                    _GEMINI_ENDPOINT_CACHE.pop(key_hash, None)
-                err_item = (0, model_name, f"{provider_label} ({model_name}): {str(exc)[:110]}")
-                (vertex_errors if provider_kind == "vertex_express" else studio_errors).append(err_item)
+                        break
+                    if html_validator:
+                        cand0 = candidates[0]
+                        parts = (cand0.get("content") or {}).get("parts") or []
+                        txt = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+                        txt = re.sub(r"^```(?:html)?\s*|\s*```$", "", txt, flags=re.I | re.S).strip()
+                        low = txt.lower()
+                        finish = str(cand0.get("finishReason") or "")
+                        if (
+                            "</html>" not in low
+                            and finish == "MAX_TOKENS"
+                            and "<body" in low
+                            and len(txt) >= 4000
+                        ):
+                            # Long page that ran out of output tokens: close it instead of throwing
+                            # the whole answer away and starting again on another model.
+                            txt = _gemini_close_truncated_html(txt)
+                            low = txt.lower()
+                            cand0 = dict(cand0)
+                            cand0["content"] = {"role": "model", "parts": [{"text": txt}]}
+                            raw = dict(raw)
+                            raw["candidates"] = [cand0, *candidates[1:]]
+                        if "<html" not in low or "</html>" not in low or len(txt) < 1200:
+                            why = f"finish={finish}" if finish and finish != "STOP" else "no full <html> page in the answer"
+                            err_item = (200, model_name, f"{provider_label} ({model_name}): incomplete HTML ({len(txt)} chars, {why})")
+                            (vertex_errors if provider_kind == "vertex_express" else studio_errors).append(err_item)
+                            if cached == (provider_kind, model_name):
+                                _GEMINI_ENDPOINT_CACHE.pop(key_hash, None)
+                            break
+                    _GEMINI_ENDPOINT_CACHE[key_hash] = (provider_kind, model_name)
+                    if add_thinking_off:
+                        full = [{"thinkingBudget": 0}, {"thinkingLevel": "low"}, None]
+                        _GEMINI_THINKING_OK[(provider_kind, model_name)] = full.index(think_cfg) if think_cfg in full else 2
+                    return raw, model_name, provider_label, ""
+                except urllib.error.HTTPError as e:
+                    if cached == (provider_kind, model_name):
+                        _GEMINI_ENDPOINT_CACHE.pop(key_hash, None)
+                    try:
+                        err_body = json.loads(e.read().decode("utf-8", errors="replace"))
+                        msg = ((err_body.get("error") or {}).get("message")) or f"HTTP {e.code}"
+                        if e.code == 429:
+                            for det in (err_body.get("error") or {}).get("details") or []:
+                                for viol in det.get("violations") or []:
+                                    qid = str(viol.get("quotaId") or "")
+                                    if qid:
+                                        quota_ids.add(qid)
+                                rd = str(det.get("retryDelay") or "").rstrip("s")
+                                if rd.replace(".", "", 1).isdigit():
+                                    retry_secs.append(float(rd))
+                    except Exception:
+                        msg = f"HTTP {e.code}"
+                    if (
+                        e.code == 400
+                        and thinking_try < len(thinking_variants) - 1
+                        and ("thinking" in msg.lower() or "invalid argument" in msg.lower())
+                        and "thinkingConfig" in (req_payload.get("generationConfig") or {})
+                    ):
+                        retry_without_thinking = True  # same model, next thinking setting
+                    else:
+                        tried -= 1  # instant HTTP errors are cheap: don't use up the attempt limit
+                        if e.code == 404 or (e.code == 400 and "not found" in msg.lower()):
+                            _mark_bad(provider_kind, model_name)
+                        elif e.code == 429:
+                            # Usually a per-minute rate limit: only push it back briefly.
+                            _mark_bad(provider_kind, model_name, 60)
+                        elif e.code in (500, 502, 503, 504) or "high demand" in msg.lower() or "overloaded" in msg.lower():
+                            # Google is temporarily busy on this model: let other domains use other
+                            # models for a bit, and retry this one later in the same call.
+                            _mark_bad(provider_kind, model_name, 90)
+                            if model_name not in busy_models:
+                                busy_models.append(model_name)
+                            akey = (provider_kind, model_name)
+                            n_busy = busy_tries.get(akey, 0)
+                            if n_busy < 2:
+                                busy_tries[akey] = n_busy + 1
+                                busy_retry_at[akey] = _time.time() + (5 if n_busy == 0 else 15)
+                                attempts.append(akey)
+                        err_item = (int(e.code), model_name, f"{provider_label} ({model_name}): {msg[:150]}")
+                        if provider_kind == "vertex_express":
+                            vertex_errors.append(err_item)
+                            if e.code in (401, 403):
+                                skip_vertex = True
+                        else:
+                            studio_errors.append(err_item)
+                            if e.code in (401, 403) or "api key not valid" in msg.lower():
+                                skip_studio = True
+                except Exception as exc:
+                    if cached == (provider_kind, model_name):
+                        _GEMINI_ENDPOINT_CACHE.pop(key_hash, None)
+                    err_item = (0, model_name, f"{provider_label} ({model_name}): {str(exc)[:110]}")
+                    (vertex_errors if provider_kind == "vertex_express" else studio_errors).append(err_item)
+                if not retry_without_thinking:
+                    break
+
+    if not studio_errors and not vertex_errors and total_budget_s:
+        return None, "", "", f"Gemini did not answer within the {int(total_budget_s)}s time limit."
+
+    real_errors = [x for x in [*studio_errors, *vertex_errors] if x[0] != 404]
+    if busy_models and real_errors and all(
+        x[0] in (500, 502, 503, 504) or "high demand" in x[2].lower() or "overloaded" in x[2].lower()
+        for x in real_errors
+    ):
+        return (
+            None,
+            "",
+            "",
+            f"Google Gemini is overloaded right now (HTTP 503 'high demand' on {', '.join(busy_models[:5])}). "
+            "Each model was retried automatically. This is on Google's side, not your key: wait 1–2 minutes and "
+            "try again, type a specific model such as gemini-2.5-flash in the Model box, or pick another AI provider.",
+        )
 
     if studio_auth_ok and studio_errors:
         quota_models = [m for code, m, _ in studio_errors if code == 429]
-        if quota_models and len(quota_models) >= max(1, len(studio_errors) - 1):
+        usable_errors = [x for x in studio_errors if x[0] != 404]  # 404 = model retired, not the real problem
+        if quota_models and len(quota_models) >= max(1, len(usable_errors) - 1):
+            wait_h = (min(retry_secs) / 3600.0) if retry_secs else 0
+            wait_txt = (
+                f" Google says retry in about {wait_h:.0f} hour(s)." if wait_h >= 1
+                else (f" Google says retry in about {int(min(retry_secs))} seconds." if retry_secs else "")
+            )
+            if any("PerDay" in q for q in quota_ids):
+                free = "free-tier " if any("FreeTier" in q for q in quota_ids) else ""
+                return (
+                    None,
+                    "",
+                    "",
+                    f"Key is valid, but its {free}DAILY Gemini quota is used up on every available model "
+                    f"({', '.join(quota_models[:4])}).{wait_txt} Fix: wait for the daily reset, or enable billing "
+                    "on this key's Google Cloud project (aistudio.google.com → Get API key → Set up billing), "
+                    "or use a key from a different project.",
+                )
+            if any("PerMinute" in q for q in quota_ids):
+                return (
+                    None,
+                    "",
+                    "",
+                    f"Key is valid, but the per-minute Gemini rate limit was hit ({', '.join(quota_models[:4])}).{wait_txt} "
+                    "Wait a minute and try again, or deploy fewer domains at once.",
+                )
             tested_str = ", ".join(m for _, m, _ in studio_errors[:5])
             return (
                 None,
@@ -8564,7 +9710,7 @@ def _call_gemini_generate_content(
                 break
         return None, "", "", " | ".join(uniq_studio)
 
-    all_errors = [msg for _, _, msg in ([*vertex_errors, *studio_errors] if api_key.startswith("AQ.") else [*studio_errors, *vertex_errors])]
+    all_errors = [msg for _, _, msg in [*studio_errors, *vertex_errors]]
     uniq_errs = []
     for err in all_errors:
         if err not in uniq_errs:
@@ -8668,7 +9814,12 @@ def _generate_gemini_site_with_meta(
     include_photos: bool = False,
     include_subscriber_count: bool = False,
     subscriber_count_text: str = "",
+    ai_provider: str = "gemini",
+    ai_model: str = "",
 ) -> tuple[str | None, str, str, dict]:
+    ai_provider = (ai_provider or "gemini").strip().lower()
+    if ai_provider not in AI_PROVIDERS:
+        ai_provider = "gemini"
     blueprint = _build_gemini_variation_blueprint(
         domain=domain,
         brand=brand,
@@ -8681,9 +9832,9 @@ def _generate_gemini_site_with_meta(
         regen_seed=regen_seed,
     )
 
-    api_key = (gemini_api_key or os.environ.get("GEMINI_API_KEY") or "").strip()
-    if not api_key:
-        return None, "", "No Gemini API key provided or set in GEMINI_API_KEY.", blueprint
+    api_key = _ai_provider_key(ai_provider, gemini_api_key)
+    if not api_key and ai_provider != "claude":
+        return None, "", f"No {AI_PROVIDERS[ai_provider]['label']} API key provided.", blueprint
 
     resolved_email = _resolve_domain_email(domain, email_from_name)
 
@@ -8775,7 +9926,7 @@ def _generate_gemini_site_with_meta(
         f"- Color System ({blueprint['palette_name']}): {blueprint['palette_spec']}\n"
         f"- Typography Stack: Load a Google Font <link> matching {blueprint['font_stack']}\n"
         f"- Reference Inspiration URL: {reference_url or 'None'}\n"
-        f"- User Custom Prompt Directives (HIGHEST PRIORITY): {_expand_prompt_placeholders(custom_prompt, domain=domain, brand=brand) or f'Design a deeply realistic website suited specifically to {brand} ({domain}) in its assigned sector and layout skeleton.'}\n\n"
+        f"- User Custom Prompt: see the USER INSTRUCTIONS section at the end (it overrides this blueprint).\n\n"
         f"STRICT TECHNICAL RULES:\n"
         f"1. Output ONLY raw valid HTML starting with <!DOCTYPE html> and ending with </html>. Do NOT wrap in markdown code fences.\n"
         f"2. Implement authentic, domain-specific section headings, realistic offering names, real-world use cases, and crisp microcopy unique to '{brand}' ({domain}).\n"
@@ -8788,20 +9939,46 @@ def _generate_gemini_site_with_meta(
         f"{optional_modules_rule}"
     )
 
+    user_instr = _expand_prompt_placeholders(custom_prompt, domain=domain, brand=brand).strip()
+    if user_instr:
+        prompt_block += (
+            "\n\nUSER INSTRUCTIONS (HIGHEST PRIORITY — follow them exactly; where they conflict with the "
+            "blueprint, layout, colours, sections or copy rules above, the USER INSTRUCTIONS win):\n"
+            f"<<<\n{user_instr[:6000]}\n>>>\n"
+            "If the user instructions ask you to research, identify, list or find things (for example the "
+            f"industry, niche, competitors or relevant websites for {domain}), do that thinking yourself and use "
+            "the results to shape the website's content and sections. Your answer must still be ONLY the "
+            "complete HTML page (from <!DOCTYPE html> to </html>) — no notes, lists or explanations outside it."
+        )
+    else:
+        prompt_block += (
+            f"\n\nNo extra user instructions: design a deeply realistic website suited to {brand} ({domain}) "
+            "in its assigned sector and layout skeleton."
+        )
+
+    if ai_provider != "gemini":
+        html_out, used_model, gen_err = _ai_generate_html(ai_provider, api_key, ai_model, prompt_block)
+        return html_out, used_model, gen_err, blueprint
+
     payload = {
         "contents": [{"role": "user", "parts": [{"text": prompt_block}]}],
         "generationConfig": {
             "temperature": 1.0,
             "topP": 0.95,
-            "maxOutputTokens": 8192,
+            # 8192 was too small: full pages were cut off mid-way and rejected, then retried
+            # on another model (that was most of the slowness).
+            "maxOutputTokens": 24576,
         },
     }
 
     raw, used_model, _, call_err = _call_gemini_generate_content(
         api_key=api_key,
         payload=payload,
-        timeout=60,
+        timeout=150,
         html_validator=True,
+        max_attempts=3,
+        total_budget_s=260,
+        preferred_model=ai_model,
     )
     if not raw:
         return None, "", call_err, blueprint
@@ -8866,6 +10043,195 @@ def _generate_gemini_full_html(
         include_photos=include_photos,
     )
     return html_out
+
+
+@app.post("/api/ai-status")
+async def ai_status_handler(request: Request):
+    """Test Connection for Tab 8's AI provider (Gemini, Claude, OpenAI-compatible)."""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    provider = str(data.get("ai_provider") or "gemini").strip().lower()
+    if provider not in AI_PROVIDERS:
+        return {"ok": False, "connected": False, "reason": f"Unknown AI provider '{provider}'."}
+    api_key = str(data.get("ai_api_key") or "").strip().strip("'").strip('"')
+    model = str(data.get("ai_model") or "").strip()
+    if provider == "gemini":
+        return await asyncio.to_thread(_gemini_status_sync, api_key, model)
+    return await asyncio.to_thread(_ai_test_connection, provider, api_key, model)
+
+
+_AI_CHANGES_RE = re.compile(r"<!--\s*AI-CHANGES:\s*(.*?)-->", re.S | re.I)
+
+
+def _ai_chat_history_text(history) -> str:
+    lines = []
+    for h in (history or [])[-8:]:
+        if not isinstance(h, dict):
+            continue
+        role = "User" if str(h.get("role")) == "user" else "Assistant"
+        txt = str(h.get("text") or "").strip()
+        if txt:
+            lines.append(f"{role}: {txt[:600]}")
+    return "\n".join(lines)
+
+
+def _ai_edit_site_html(
+    provider: str, api_key: str, model: str, domain: str, current_html: str, instruction: str, history=None
+) -> tuple[str | None, str, str]:
+    """Apply a chat instruction to an existing page. Returns (html|None, used_model, error)."""
+    brand = _humanize_brand(domain)
+    hist = _ai_chat_history_text(history)
+    prompt = (
+        f"You are editing the live website of {brand} ({domain}). Below is the CURRENT full HTML page.\n"
+        "Apply the user's request to it. Keep everything the user did not ask to change (brand, contact "
+        "email, sections, legal/footer links, scripts) unless the request says otherwise. Keep it one "
+        "self-contained, responsive HTML5 file with inline CSS/JS.\n"
+        "Right after the opening <head> tag, add ONE HTML comment of the form "
+        "<!-- AI-CHANGES: short plain-English summary of what you changed (max 40 words) -->.\n"
+        "Answer with ONLY the complete updated HTML document, from <!DOCTYPE html> to </html>.\n"
+    )
+    if hist:
+        prompt += f"\nEarlier conversation (for context):\n{hist}\n"
+    prompt += f"\nUSER REQUEST (highest priority):\n<<<\n{instruction[:4000]}\n>>>\n"
+    prompt += f"\nCURRENT HTML:\n<<<\n{current_html[:90000]}\n>>>\n"
+
+    if provider != "gemini":
+        return _ai_generate_html(provider, api_key, model, prompt)
+
+    payload = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.7, "topP": 0.95, "maxOutputTokens": 32768},
+    }
+    raw, used_model, _, call_err = _call_gemini_generate_content(
+        api_key=api_key, payload=payload, timeout=180, html_validator=True, max_attempts=3, total_budget_s=300,
+        preferred_model=model,
+    )
+    if not raw:
+        return None, "", call_err
+    cands = raw.get("candidates") or []
+    parts = ((cands[0].get("content") or {}).get("parts")) if cands else []
+    txt = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+    txt = re.sub(r"^```(?:html)?\s*|\s*```$", "", txt, flags=re.I | re.S).strip()
+    start = txt.lower().find("<!doctype")
+    if start < 0:
+        start = txt.lower().find("<html")
+    if start > 0:
+        txt = txt[start:]
+    if "<!doctype html>" not in txt.lower():
+        txt = "<!DOCTYPE html>\n" + txt
+    return txt, used_model, ""
+
+
+@app.post("/api/s3-ai-chat")
+async def s3_ai_chat_handler(request: Request):
+    """Tab 8 AI Website Assistant: create or edit one domain's page from a chat request."""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    domain = (
+        str(data.get("domain") or "").strip().lower()
+        .removeprefix("https://").removeprefix("http://").split("/")[0].rstrip(".")
+    )
+    message = str(data.get("message") or "").strip()
+    if not domain or "." not in domain:
+        return JSONResponse({"ok": False, "error": "Pick a valid domain first."}, status_code=400)
+    if not message:
+        return JSONResponse({"ok": False, "error": "Type what you want the AI to build or change."}, status_code=400)
+    provider = str(data.get("ai_provider") or "gemini").strip().lower()
+    if provider not in AI_PROVIDERS:
+        provider = "gemini"
+    label = AI_PROVIDERS[provider]["label"]
+    model = str(data.get("ai_model") or "").strip()
+    api_key = _ai_provider_key(provider, str(data.get("ai_api_key") or "").strip().strip("'").strip('"'))
+    if not api_key and provider != "claude":
+        return JSONResponse({"ok": False, "error": f"No {label} API key — connect the AI first."}, status_code=400)
+    mode = str(data.get("mode") or "edit").strip().lower()
+    current_html = str(data.get("current_html") or "")
+    history = data.get("history") if isinstance(data.get("history"), list) else []
+    if mode == "edit" and len(current_html) < 300:
+        mode = "create"  # nothing to edit yet
+    mod_opts = _site_module_opts_from_data(data)
+
+    def _run():
+        if mode == "edit":
+            html_out, used, err = _ai_edit_site_html(provider, api_key, model, domain, current_html, message, history)
+        else:
+            hist = _ai_chat_history_text([h for h in history if isinstance(h, dict) and h.get("role") == "user"])
+            prompt = message if not hist else f"{message}\n\nAlso keep in mind my earlier requests:\n{hist}"
+            html_out, used, err, _bp = _generate_gemini_site_with_meta(
+                domain=domain,
+                brand=_humanize_brand(domain),
+                website_type=str(data.get("website_type") or "auto").strip().lower(),
+                industry=str(data.get("industry") or "auto_domain").strip().lower(),
+                custom_prompt=prompt,
+                reference_url=str(data.get("reference_url") or "").strip(),
+                gemini_api_key=api_key,
+                custom_industry=str(data.get("custom_industry") or "").strip(),
+                regen_seed=int(time.time()) % 100000,
+                ai_provider=provider,
+                ai_model=model,
+                include_infoscience=mod_opts["include_infoscience"],
+                include_address=mod_opts["include_address"],
+                address_country=mod_opts["address_countries"][0],
+                address_countries=mod_opts["address_countries"],
+                email_from_name=mod_opts["email_from_name"],
+                include_newsletter=mod_opts["include_newsletter"],
+                include_legal_pages=mod_opts["include_legal_pages"],
+                include_email_prefs=mod_opts["include_email_prefs"],
+                include_cookie_banner=mod_opts["include_cookie_banner"],
+                include_faq=mod_opts["include_faq"],
+                include_social_links=mod_opts["include_social_links"],
+                include_photos=mod_opts["include_photos"],
+                include_subscriber_count=mod_opts["include_subscriber_count"],
+                subscriber_count_text=mod_opts["subscriber_count_text"],
+            )
+        return html_out, used, err
+
+    try:
+        html_out, used, err = await asyncio.get_running_loop().run_in_executor(_S3_SITE_POOL, _run)
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": f"{label}: {e}"}, status_code=500)
+    if not html_out:
+        return {"ok": False, "error": err or f"{label} returned no page."}
+    m = _AI_CHANGES_RE.search(html_out)
+    summary = re.sub(r"\s+", " ", m.group(1)).strip() if m else ""
+    if m:
+        html_out = html_out[: m.start()] + html_out[m.end():]
+    html_out, mods_added = _finalize_ai_site(html_out, domain, mod_opts)
+    if not summary:
+        summary = (
+            "Built a new design from your request." if mode == "create" else "Updated the page as requested."
+        )
+    return {
+        "ok": True,
+        "domain": domain,
+        "mode": mode,
+        "html": html_out,
+        "reply": summary,
+        "model": f"{label} • {used}" if used else label,
+        "modules_added": mods_added,
+    }
+
+
+def _gemini_status_sync(api_key: str, model: str = "") -> dict:
+    api_key = (api_key or os.environ.get("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        return {"ok": False, "connected": False, "reason": "No Gemini API key provided or set in GEMINI_API_KEY."}
+    key_prefix = f"{api_key[:6]}..." if len(api_key) > 6 else "(short key)"
+    raw, model_name, provider_label, call_err = _call_gemini_generate_content(
+        api_key=api_key,
+        payload={"contents": [{"role": "user", "parts": [{"text": "Reply with OK"}]}], "generationConfig": {"maxOutputTokens": 16}},
+        timeout=15,
+        html_validator=False,
+        preferred_model=model,
+    )
+    if raw:
+        return {"ok": True, "connected": True, "model": f"{provider_label} • {model_name}",
+                "reason": f"Connected via {provider_label} ({key_prefix})."}
+    return {"ok": False, "connected": False, "reason": f"Not connected ({key_prefix}) — {call_err}"}
 
 
 @app.post("/api/gemini-status")
@@ -9365,6 +10731,248 @@ def _build_optional_modules_html(
     return newsletter_html, footer_links_html, "\n".join(modals)
 
 
+_MOD_PAL = {"accent": "#2563eb", "accent_soft": "#eff6ff", "border": "#dbeafe", "ink": "#0f172a"}
+_MOD_STYLE = (
+    "<style id=\"occ-mod-style\">.occ-mod .container{max-width:1100px;margin:0 auto;padding:0 20px;}"
+    ".occ-mod-links{margin-top:10px;font-size:0.86rem;line-height:1.8;}"
+    ".occ-mod-links a,.occ-mod-links .foot-link{color:inherit;opacity:.9;text-decoration:underline;margin:0 4px;}"
+    ".occ-faq details{border:1px solid #e2e8f0;border-radius:12px;padding:14px 18px;margin-bottom:10px;background:#fff;}"
+    ".occ-faq summary{cursor:pointer;font-weight:700;color:#0f172a;}"
+    ".occ-faq p{margin:10px 0 0;color:#475569;line-height:1.6;}</style>"
+)
+
+SITE_MODULE_KEYS = (
+    "include_newsletter", "include_legal_pages", "include_email_prefs", "include_cookie_banner",
+    "include_faq", "include_social_links", "include_photos", "include_subscriber_count",
+    "include_infoscience", "include_address", "include_seo_pack",
+)
+
+
+def _site_module_opts_from_data(data: dict) -> dict:
+    def _b(k, default="false"):
+        return str(data.get(k, default)).lower() == "true"
+
+    opts = {k: _b(k) for k in SITE_MODULE_KEYS}
+    opts["include_seo_pack"] = _b("include_seo_pack", "true")
+    raw_c = data.get("address_countries")
+    if isinstance(raw_c, list) and raw_c:
+        opts["address_countries"] = [str(c).strip().lower() for c in raw_c if str(c).strip()]
+    else:
+        opts["address_countries"] = [str(data.get("address_country") or "india").strip().lower()]
+    opts["subscriber_count_text"] = str(data.get("subscriber_count_text") or "").strip()
+    opts["email_from_name"] = str(data.get("email_from_name") or "").strip()
+    return opts
+
+
+def _insert_before_last(html_doc: str, marker: str, snippet: str) -> str | None:
+    i = html_doc.lower().rfind(marker)
+    if i < 0:
+        return None
+    return html_doc[:i] + snippet + html_doc[i:]
+
+
+def _enforce_site_modules(html_doc: str, domain: str, opts: dict, batch_idx: int = 0) -> tuple[str, list[str]]:
+    """Make sure every module ticked in Tab 8 is really on an AI-made page; add the missing ones.
+
+    AI models often skip some requested sections. This checks the page and injects the same
+    blocks the built-in engine uses. Returns (html, names of the modules that were added).
+    """
+    import html as _html
+
+    if not html_doc or "<html" not in html_doc.lower():
+        return html_doc, []
+    brand = _humanize_brand(domain)
+    email = _resolve_domain_email(domain, opts.get("email_from_name", ""))
+    low = html_doc.lower()
+    footer_m = re.search(r"<footer\b.*?</footer>", html_doc, flags=re.I | re.S)
+    footer_low = footer_m.group(0).lower() if footer_m else ""
+    added: list[str] = []
+    before_footer: list[str] = []  # page sections (go above the footer)
+    footer_bits: list[str] = []  # small links/lines (go inside the footer)
+    body_end: list[str] = []  # modals, banners
+
+    def _mods(**flags):
+        return _build_optional_modules_html(brand, domain, email, _MOD_PAL, "14px", "10px", **flags)
+
+    sub_label = ""
+    if opts.get("include_subscriber_count"):
+        sub_label = _resolve_subscriber_count_display(domain, opts.get("subscriber_count_text", ""), batch_idx=batch_idx)
+
+    has_newsletter = ("newsletter" in low or "subscribe" in low) and re.search(r"type=[\"']?email", low) and (
+        "newsletter" in low or low.count("type=\"email\"") + low.count("type='email'") + low.count("type=email") >= 2
+    )
+    if opts.get("include_newsletter") and not has_newsletter:
+        nl, _, _ = _mods(include_newsletter=True, include_subscriber_count=bool(sub_label), subscriber_count_label=sub_label)
+        before_footer.append(nl)
+        added.append("Newsletter")
+        if sub_label:
+            added.append("Subscriber count")
+    elif sub_label and sub_label.lower() not in low:
+        has_badge = "joined by" in low or re.search(r"\d[\d,.]*\s*[km]?\+?\s*(?:subscribers|readers|members)", low)
+        if not has_badge:
+            if opts.get("include_newsletter"):
+                pill = (
+                    '<div style="text-align:center;margin:0 auto 18px;"><span style="display:inline-flex;align-items:center;gap:8px;'
+                    'padding:6px 14px;border-radius:9999px;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;'
+                    f'font-size:0.85rem;font-weight:700;">&#10003; Joined by {_html.escape(sub_label)}</span></div>'
+                )
+                before_footer.append(f'<section class="occ-mod" style="padding:8px 0 0;">{pill}</section>')
+            else:
+                nl, _, _ = _mods(include_subscriber_count=True, subscriber_count_label=sub_label)
+                before_footer.append(nl)
+            added.append("Subscriber count")
+
+    if opts.get("include_faq") and not ("faq" in low or "frequently asked" in low):
+        qa = [
+            (f"How do I get in touch with {brand}?", f"Email {email} or use the contact form on this page. A real person reads every message."),
+            ("How quickly will I hear back?", "We aim to reply within one working day, and usually much sooner."),
+            ("Is there any obligation when I enquire?", "No. Asking a question or requesting details never commits you to anything."),
+            ("How is my information handled?", f"Details you send are used only to answer your enquiry. Ask {email} at any time to have them removed."),
+        ]
+        items = "".join(
+            f"<details><summary>{_html.escape(q)}</summary><p>{_html.escape(a)}</p></details>" for q, a in qa
+        )
+        before_footer.append(
+            '<section id="faq" class="occ-mod occ-faq" style="padding:56px 0;"><div class="container" style="max-width:820px;">'
+            '<h2 style="font-size:1.8rem;font-weight:800;margin:0 0 20px;color:#0f172a;">Frequently Asked Questions</h2>'
+            f"{items}</div></section>"
+        )
+        added.append("FAQ")
+
+    if opts.get("include_photos") and "<svg" not in low and "<img" not in low:
+        initial = _html.escape((brand[:1] or "B").upper())
+        before_footer.insert(0, (
+            '<section class="occ-mod" style="padding:32px 0;"><div class="container">'
+            '<svg viewBox="0 0 1100 220" role="img" aria-label="' + _html.escape(brand) + ' illustration" '
+            'style="width:100%;height:auto;border-radius:18px;display:block;">'
+            '<defs><linearGradient id="occg" x1="0" x2="1"><stop offset="0" stop-color="#1e3a8a"/><stop offset="1" stop-color="#0ea5e9"/></linearGradient></defs>'
+            '<rect width="1100" height="220" fill="url(#occg)"/>'
+            '<circle cx="930" cy="40" r="120" fill="#ffffff" opacity=".08"/><circle cx="1010" cy="200" r="90" fill="#ffffff" opacity=".07"/>'
+            '<rect x="70" y="60" width="100" height="100" rx="24" fill="#ffffff" opacity=".95"/>'
+            f'<text x="120" y="128" text-anchor="middle" font-family="Georgia,serif" font-size="56" font-weight="700" fill="#1e3a8a">{initial}</text>'
+            f'<text x="200" y="105" font-family="system-ui,sans-serif" font-size="34" font-weight="800" fill="#ffffff">{_html.escape(brand)}</text>'
+            f'<text x="200" y="145" font-family="system-ui,sans-serif" font-size="18" fill="#e0f2fe">{_html.escape(domain)}</text>'
+            "</svg></div></section>"
+        ))
+        added.append("Illustration")
+
+    if opts.get("include_legal_pages") and not ("privacy" in low and "terms" in low):
+        _, links, modals = _mods(include_legal_pages=True)
+        footer_bits.append(links.lstrip(" •"))
+        body_end.append(modals)
+        added.append("Privacy & Terms")
+
+    if (opts.get("include_email_prefs") or opts.get("include_newsletter")) and "unsubscribe" not in low and "Newsletter" not in added:
+        footer_bits.append('<a href="unsubscribe.html" class="foot-link">Unsubscribe / Email Preferences</a>')
+        added.append("Unsubscribe link")
+    elif opts.get("include_email_prefs") and "unsubscribe" not in footer_low:
+        footer_bits.append('<a href="unsubscribe.html" class="foot-link">Email Preferences</a>')
+        added.append("Unsubscribe link")
+
+    if opts.get("include_social_links") and len(re.findall(r"<a\b", footer_low)) < 3:
+        footer_bits.append(
+            '<a href="#" class="foot-link">Home</a><a href="#contact" class="foot-link">Contact</a>'
+            '<a href="#about" class="foot-link">About</a>'
+        )
+        added.append("Footer quick links")
+
+    if opts.get("include_cookie_banner") and "cookie" not in low:
+        _, _, modals = _mods(include_cookie_banner=True)
+        body_end.append(modals)
+        added.append("Cookie banner")
+
+    if opts.get("include_address"):
+        addr, _ = _pick_address_for_countries(domain, opts.get("address_countries") or ["india"], batch_idx)
+        street = addr.split(",")[0].strip().lower()
+        if street and street not in low:
+            footer_bits.append(f'<span>Address: {_html.escape(addr)}</span>')
+            added.append("Address")
+
+    if opts.get("include_infoscience") and "infoscience" not in low:
+        footer_bits.append(
+            'Web Infrastructure by <a href="https://infoscience.co" target="_blank" rel="noopener" class="foot-link">Infoscience</a>'
+        )
+        added.append("Infoscience credit")
+
+    if not (before_footer or footer_bits or body_end):
+        return html_doc, []
+
+    out = html_doc
+    if "occ-mod-style" not in out:
+        out = _insert_before_last(out, "</head>", _MOD_STYLE) or out
+    if before_footer:
+        block = '<div class="occ-mod">' + "\n".join(before_footer) + "</div>"
+        out = _insert_before_last(out, "<footer", block) or _insert_before_last(out, "</body>", block) or out + block
+    if footer_bits:
+        links = '<div class="occ-mod-links">' + " &nbsp;•&nbsp; ".join(footer_bits) + "</div>"
+        out = _insert_before_last(out, "</footer>", links) or _insert_before_last(
+            out, "</body>", f'<footer class="occ-mod" style="padding:24px 20px;text-align:center;">{links}</footer>'
+        ) or out
+    if body_end:
+        out = _insert_before_last(out, "</body>", "\n".join(body_end)) or out + "\n".join(body_end)
+    return out, added
+
+
+def _apply_seo_pack(html_doc: str, domain: str) -> str:
+    """Add the basics a real site has if the page lacks them: viewport, description, favicon, Open Graph."""
+    import html as _html
+
+    if not html_doc or "</head>" not in html_doc.lower():
+        return html_doc
+    low = html_doc.lower()
+    brand = _humanize_brand(domain)
+    title_m = re.search(r"<title[^>]*>(.*?)</title>", html_doc, flags=re.I | re.S)
+    title = re.sub(r"\s+", " ", title_m.group(1)).strip() if title_m else brand
+    desc_m = re.search(r"<meta[^>]+name=[\"']description[\"'][^>]*content=[\"']([^\"']*)", html_doc, flags=re.I)
+    desc = desc_m.group(1).strip() if desc_m else f"{brand} ({domain}) — get in touch to learn more."
+    tags = []
+    if not title_m:
+        tags.append(f"<title>{_html.escape(brand)}</title>")
+    if 'name="viewport"' not in low and "name='viewport'" not in low:
+        tags.append('<meta name="viewport" content="width=device-width, initial-scale=1">')
+    if not desc_m:
+        tags.append(f'<meta name="description" content="{_html.escape(desc)}">')
+    if 'rel="icon"' not in low and "rel='icon'" not in low and 'rel="shortcut icon"' not in low:
+        initial = _html.escape((brand[:1] or "B").upper())
+        svg = (
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%232563eb'/>"
+            f"<text x='32' y='44' text-anchor='middle' font-family='Arial' font-size='36' font-weight='700' fill='white'>{initial}</text></svg>"
+        )
+        tags.append(f'<link rel="icon" href="data:image/svg+xml,{svg}">')
+    if 'property="og:title"' not in low:
+        tags.append(f'<meta property="og:title" content="{_html.escape(title)}">')
+        tags.append(f'<meta property="og:description" content="{_html.escape(desc)}">')
+        tags.append('<meta property="og:type" content="website">')
+        tags.append(f'<meta property="og:url" content="https://{_html.escape(domain)}/">')
+    if 'rel="canonical"' not in low:
+        tags.append(f'<link rel="canonical" href="https://{_html.escape(domain)}/">')
+    if not tags:
+        return html_doc
+    return _insert_before_last(html_doc, "</head>", "".join(tags)) or html_doc
+
+
+def _seo_side_files(domain: str, pages: list[str] | None = None) -> dict[str, str]:
+    import datetime as _dt
+
+    today = _dt.date.today().isoformat()
+    urls = "".join(
+        f"<url><loc>https://{domain}/{'' if p == 'index.html' else p}</loc><lastmod>{today}</lastmod></url>"
+        for p in (pages or ["index.html"])
+    )
+    return {
+        "robots.txt": f"User-agent: *\nAllow: /\nSitemap: https://{domain}/sitemap.xml\n",
+        "sitemap.xml": f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>\n',
+    }
+
+
+def _finalize_ai_site(html_doc: str, domain: str, opts: dict, batch_idx: int = 0) -> tuple[str, list[str]]:
+    out, added = _enforce_site_modules(html_doc, domain, opts, batch_idx)
+    if opts.get("include_seo_pack", True):
+        out = _apply_seo_pack(out, domain)
+    return out, added
+
+
+
 def _build_domain_site_payload(
     domain: str,
     industry: str,
@@ -9457,7 +11065,24 @@ def _build_domain_site_payload(
     resolved_email = _resolve_domain_email(domain, email_from_name)
     safe_email = _html.escape(resolved_email)
 
-    niche_seed = profile.get("niche_seed") or AUTO_NICHE_SEEDS[batch_idx % len(AUTO_NICHE_SEEDS)]
+    niche_seed = profile.get("niche_seed") or _site_composer.compose_seed(
+        domain, brand, _site_composer.pick_niche(domain, batch_idx=batch_idx, website_type=resolved_type_key), salt=str(batch_idx)
+    )
+    # Per-site wording (headings, buttons, menu) from the composer; the fixed defaults are kept for
+    # older seeds that do not carry these keys.
+    sw = {
+        "services_h": f"Core Practice Areas at {brand}", "services_k": "", "process_h": f"How {brand} Delivers",
+        "process_k": "Execution Framework", "about_k": "Profile", "faq_h": "Frequently Asked Questions", "faq_k": "Questions",
+        "cta1": "", "cta2": "", "contact_h": f"Connect with {brand}", "contact_btn": "Send Inquiry",
+        "nav": {"about": "Profile", "services": "Capabilities", "process": "Workflow", "contact": "Contact"},
+        "section_order": None,
+    }
+    if niche_seed.get("composed"):
+        for _k in sw:
+            if niche_seed.get(_k):
+                sw[_k] = niche_seed[_k]
+        for _k in ("services_h", "process_h", "contact_h", "cta1"):
+            sw[_k] = sw[_k].format(brand=brand, domain=domain, email=_resolve_domain_email(domain, email_from_name))
     sector_label = profile.get("sector_label") or profile["industry"].replace("_", " ").title()
 
     def _fill(txt: str) -> str:
@@ -9551,8 +11176,8 @@ def _build_domain_site_payload(
                   <h1>{safe_headline}</h1>
                   <p class="hero-p-dark">{subhead}</p>
                   <div class="btn-row">
-                    <a href="#contact" class="btn-solid">Connect with {safe_brand}</a>
-                    <a href="#services" class="btn-outline">Capabilities</a>
+                    <a href="#contact" class="btn-solid">{_html.escape(sw["cta1"]) if sw["cta1"] else "Connect with " + safe_brand + ""}</a>
+                    <a href="#services" class="btn-outline">{_html.escape(sw["cta2"]) if sw["cta2"] else "Capabilities"}</a>
                   </div>
                 </div>
                 <div class="light-frame">
@@ -9595,8 +11220,8 @@ def _build_domain_site_payload(
                   <h1 class="h1-white">{safe_headline}</h1>
                   <p class="hero-p-light">{subhead}</p>
                   <div class="btn-row">
-                    <a href="#contact" class="btn-solid">Request Brief</a>
-                    <a href="#process" class="btn-outline-dark">Methodology</a>
+                    <a href="#contact" class="btn-solid">{_html.escape(sw["cta1"]) if sw["cta1"] else "Request Brief"}</a>
+                    <a href="#process" class="btn-outline-dark">{_html.escape(sw["cta2"]) if sw["cta2"] else "Methodology"}</a>
                   </div>
                 </div>
               </div>
@@ -9609,8 +11234,8 @@ def _build_domain_site_payload(
                 <h1>{safe_headline}</h1>
                 <p class="hero-p-dark">{subhead}</p>
                 <div class="btn-row center">
-                  <a href="#contact" class="btn-solid">Speak with {safe_brand}</a>
-                  <a href="#services" class="btn-outline">Explore Practice</a>
+                  <a href="#contact" class="btn-solid">{_html.escape(sw["cta1"]) if sw["cta1"] else "Speak with " + safe_brand + ""}</a>
+                  <a href="#services" class="btn-outline">{_html.escape(sw["cta2"]) if sw["cta2"] else "Explore Practice"}</a>
                 </div>
               </div>
             </section>"""
@@ -9623,13 +11248,13 @@ def _build_domain_site_payload(
                   <h1>{safe_headline}</h1>
                   <p class="hero-p-dark">{subhead}</p>
                   <div class="btn-row">
-                    <a href="#contact" class="btn-solid">Start Inquiry</a>
-                    <a href="#about" class="btn-outline">Studio Profile</a>
+                    <a href="#contact" class="btn-solid">{_html.escape(sw["cta1"]) if sw["cta1"] else "Start Inquiry"}</a>
+                    <a href="#about" class="btn-outline">{_html.escape(sw["cta2"]) if sw["cta2"] else "Studio Profile"}</a>
                   </div>
                 </div>
                 <div class="exec-panel-light">
                   <div class="ep-tag-light">{_html.escape(sector_label.upper())}</div>
-                  <h3>Key Capabilities at {safe_brand}</h3>
+                  <h3>{_html.escape(sw["services_h"])}</h3>
                   <ul class="ep-list-light">
                     <li><strong>01.</strong> {_html.escape(chosen_services[0][0])}</li>
                     <li><strong>02.</strong> {_html.escape(chosen_services[1][0])}</li>
@@ -9714,7 +11339,7 @@ def _build_domain_site_payload(
         <section id="about" class="sec">
           <div class="container">
             <div class="sec-head">
-              <span class="kicker">Profile</span>
+              <span class="kicker">{_html.escape(sw["about_k"])}</span>
               <h2>{_html.escape(about_h)}</h2>
             </div>
             <div class="about-split">
@@ -9728,8 +11353,8 @@ def _build_domain_site_payload(
         <section id="services" class="sec sec-tint">
           <div class="container">
             <div class="sec-head">
-              <span class="kicker">{_html.escape(sector_label)}</span>
-              <h2>Core Practice Areas at {safe_brand}</h2>
+              <span class="kicker">{_html.escape(sw["services_k"] or sector_label)}</span>
+              <h2>{_html.escape(sw["services_h"])}</h2>
             </div>
             {services_block}
           </div>
@@ -9739,8 +11364,8 @@ def _build_domain_site_payload(
         <section id="process" class="sec">
           <div class="container">
             <div class="sec-head">
-              <span class="kicker">Execution Framework</span>
-              <h2>How {safe_brand} Delivers</h2>
+              <span class="kicker">{_html.escape(sw["process_k"])}</span>
+              <h2>{_html.escape(sw["process_h"])}</h2>
             </div>
             <div class="steps-4">
               {steps_block}
@@ -9752,8 +11377,8 @@ def _build_domain_site_payload(
         <section id="faq" class="sec sec-tint">
           <div class="container">
             <div class="sec-head">
-              <span class="kicker">Questions</span>
-              <h2>Frequently Asked Questions</h2>
+              <span class="kicker">{_html.escape(sw["faq_k"])}</span>
+              <h2>{_html.escape(sw["faq_h"])}</h2>
             </div>
             <div class="faq-wrap">
               {faqs_block}
@@ -9762,11 +11387,13 @@ def _build_domain_site_payload(
         </section>"""
 
     ordered_sections = [sec_about, sec_services, sec_process]
-    if include_faq or "faq" in prompt_dir["raw"].lower():
-        ordered_sections.append(sec_faq)
+    if sw["section_order"]:
+        ordered_sections = [ordered_sections[i] for i in sw["section_order"]]
     else:
         rot = (s7 + batch_idx) % len(ordered_sections)
         ordered_sections = ordered_sections[rot:] + ordered_sections[:rot]
+    if include_faq or "faq" in prompt_dir["raw"].lower():
+        ordered_sections.append(sec_faq)
     middle_html = "".join(ordered_sections)
 
     faq_nav_link = '<a href="#faq">FAQ</a>' if (include_faq or "faq" in prompt_dir["raw"].lower()) else ""
@@ -9825,11 +11452,11 @@ def _build_domain_site_payload(
       <div class="rail-meta">{_html.escape(sector_label)}</div>
       <nav class="rail-nav">
         <a href="#home">Overview</a>
-        <a href="#about">Profile</a>
-        <a href="#services">Capabilities</a>
-        <a href="#process">Workflow</a>
+        <a href="#about">{_html.escape(sw["nav"]["about"])}</a>
+        <a href="#services">{_html.escape(sw["nav"]["services"])}</a>
+        <a href="#process">{_html.escape(sw["nav"]["process"])}</a>
         {faq_nav_link}
-        <a href="#contact" class="nav-cta">Contact Desk</a>
+        <a href="#contact" class="nav-cta">{_html.escape(sw["nav"]["contact"])}</a>
       </nav>
       <div class="rail-foot">{safe_domain}</div>
     </aside>
@@ -9844,11 +11471,11 @@ def _build_domain_site_payload(
       <a href="#home" class="brand"><span class="brand-icon">{_html.escape(brand[0].upper())}</span>{safe_brand}</a>
       <nav>
         <a href="#home">Home</a>
-        <a href="#about">Profile</a>
-        <a href="#services">Capabilities</a>
-        <a href="#process">Workflow</a>
+        <a href="#about">{_html.escape(sw["nav"]["about"])}</a>
+        <a href="#services">{_html.escape(sw["nav"]["services"])}</a>
+        <a href="#process">{_html.escape(sw["nav"]["process"])}</a>
         {faq_nav_link}
-        <a href="#contact" class="nav-cta">Contact</a>
+        <a href="#contact" class="nav-cta">{_html.escape(sw["nav"]["contact"])}</a>
       </nav>
     </div>
   </header>"""
@@ -10025,7 +11652,7 @@ def _build_domain_site_payload(
     <div class="container contact-grid">
       <div class="contact-card">
         <span class="kicker">Direct Desk</span>
-        <h3>Connect with {safe_brand}</h3>
+        <h3>{_html.escape(sw["contact_h"])}</h3>
         <p>Write directly for consultations, scope reviews, and {_html.escape(sector_label.lower())} inquiries.</p>
         {contact_info_html}
       </div>
@@ -10045,7 +11672,7 @@ def _build_domain_site_payload(
           <input type="text" required placeholder="General Inquiry" />
           <label>Message</label>
           <textarea rows="4" required placeholder="Tell us how {safe_brand} can assist you..."></textarea>
-          <button type="submit">Send Inquiry</button>
+          <button type="submit">{_html.escape(sw["contact_btn"])}</button>
           <p id="formAck" style="margin-top:12px;color:#047857;font-weight:700;font-size:0.9rem;"></p>
         </form>
       </div>
@@ -10089,7 +11716,7 @@ async def s3_preview_generate_handler(request: Request):
         raw_text = (data.get("domains_text") or "").strip()
         domains = []
         seen = set()
-        for line in raw_text.replace(",", "\n").splitlines():
+        for line in raw_text.replace("\\r\\n", "\n").replace("\\n", "\n").replace(",", "\n").splitlines():
             d = (
                 line.strip()
                 .lower()
@@ -10111,7 +11738,12 @@ async def s3_preview_generate_handler(request: Request):
         reference_url = (data.get("reference_url") or "").strip()
         custom_prompt = (data.get("custom_prompt") or "").strip()
         use_gemini = str(data.get("use_gemini", "false")).lower() == "true"
-        gemini_api_key = (data.get("gemini_api_key") or "").strip()
+        ai_provider = (data.get("ai_provider") or "gemini").strip().lower()
+        if ai_provider not in AI_PROVIDERS:
+            ai_provider = "gemini"
+        ai_model = (data.get("ai_model") or "").strip()
+        gemini_api_key = (data.get("ai_api_key") or data.get("gemini_api_key") or "").strip()
+        ai_label = AI_PROVIDERS[ai_provider]["label"]
         regen_seed = int(data.get("regen_seed") or 0)
         include_infoscience = str(data.get("include_infoscience", "false")).lower() == "true"
         include_address = str(data.get("include_address", "false")).lower() == "true"
@@ -10131,6 +11763,8 @@ async def s3_preview_generate_handler(request: Request):
         include_photos = str(data.get("include_photos", "false")).lower() == "true"
         include_subscriber_count = str(data.get("include_subscriber_count", "false")).lower() == "true"
         subscriber_count_text = (data.get("subscriber_count_text") or "").strip()
+
+        mod_opts = _site_module_opts_from_data(data)
 
         def _preview_one(dom: str, b_idx: int) -> dict:
             gem_html = None
@@ -10156,6 +11790,8 @@ async def s3_preview_generate_handler(request: Request):
                     custom_prompt=custom_prompt,
                     reference_url=reference_url,
                     gemini_api_key=gemini_api_key,
+                    ai_provider=ai_provider,
+                    ai_model=ai_model,
                     batch_idx=b_idx,
                     total_domains=len(domains),
                     custom_industry=custom_industry,
@@ -10201,9 +11837,14 @@ async def s3_preview_generate_handler(request: Request):
                 include_subscriber_count=include_subscriber_count,
                 subscriber_count_text=subscriber_count_text,
             )
-            final_html = gem_html or payload["html"]
+            mods_added: list[str] = []
+            if gem_html:
+                gem_html, mods_added = _finalize_ai_site(gem_html, dom, mod_opts, b_idx)
+            final_html = gem_html or (
+                _apply_seo_pack(payload["html"], dom) if mod_opts.get("include_seo_pack") else payload["html"]
+            )
             engine_label = (
-                f"Gemini AI ({gem_model})"
+                f"{ai_label} ({gem_model})" + (f" + added: {', '.join(mods_added)}" if mods_added else "")
                 if gem_html
                 else (f"Local Fallback ({gem_err})" if use_gemini and gem_err else "Local Design Engine")
             )
@@ -10215,10 +11856,12 @@ async def s3_preview_generate_handler(request: Request):
                 "engine": engine_label,
                 "gemini_used": bool(gem_html),
                 "gemini_error": gem_err,
+                "modules_added": mods_added,
                 "preview_html": final_html,
             }
 
-        items = await asyncio.gather(*[asyncio.to_thread(_preview_one, dom, idx) for idx, dom in enumerate(domains)])
+        loop = asyncio.get_running_loop()
+        items = await asyncio.gather(*[loop.run_in_executor(_S3_SITE_POOL, _preview_one, dom, idx) for idx, dom in enumerate(domains)])
         return {"ok": True, "items": items}
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"Preview generation failed: {exc}"}, status_code=500)
@@ -10289,7 +11932,7 @@ async def s3_deploy_handler(request: Request):
         raw_text = data.get("domains_text", "") or ""
         seen = set()
         domains = []
-        for line in raw_text.replace(",", "\n").splitlines():
+        for line in raw_text.replace("\\r\\n", "\n").replace("\\n", "\n").replace(",", "\n").splitlines():
             d = (
                 line.strip()
                 .lower()
@@ -10313,7 +11956,12 @@ async def s3_deploy_handler(request: Request):
         reference_url = (data.get("reference_url") or "").strip()
         custom_prompt = (data.get("custom_prompt") or "").strip()
         use_gemini = str(data.get("use_gemini", "false")).lower() == "true"
-        gemini_api_key = (data.get("gemini_api_key") or "").strip()
+        ai_provider = (data.get("ai_provider") or "gemini").strip().lower()
+        if ai_provider not in AI_PROVIDERS:
+            ai_provider = "gemini"
+        ai_model = (data.get("ai_model") or "").strip()
+        gemini_api_key = (data.get("ai_api_key") or data.get("gemini_api_key") or "").strip()
+        ai_label = AI_PROVIDERS[ai_provider]["label"]
         include_infoscience = str(data.get("include_infoscience", "false")).lower() == "true"
         include_address = str(data.get("include_address", "false")).lower() == "true"
 
@@ -10326,6 +11974,13 @@ async def s3_deploy_handler(request: Request):
 
         email_from_name = (data.get("email_from_name") or "").strip()
 
+        # Sites already generated in "Preview & Queue": publish exactly those, no second AI run.
+        prebuilt_html: dict[str, str] = {}
+        if isinstance(data.get("prebuilt_html"), dict):
+            for k, v in data["prebuilt_html"].items():
+                if isinstance(v, str) and "<html" in v.lower() and "</html>" in v.lower() and len(v) < 3_000_000:
+                    prebuilt_html[str(k).strip().lower()] = v
+
         include_newsletter = str(data.get("include_newsletter", "false")).lower() == "true"
         include_legal_pages = str(data.get("include_legal_pages", "false")).lower() == "true"
         include_email_prefs = str(data.get("include_email_prefs", "false")).lower() == "true"
@@ -10335,6 +11990,7 @@ async def s3_deploy_handler(request: Request):
         include_photos = str(data.get("include_photos", "false")).lower() == "true"
         include_subscriber_count = str(data.get("include_subscriber_count", "false")).lower() == "true"
         subscriber_count_text = (data.get("subscriber_count_text") or "").strip()
+        mod_opts = _site_module_opts_from_data(data)
 
         aws_access_key = (data.get("aws_access_key") or data.get("access_key") or "").strip()
         aws_secret_key = (data.get("aws_secret_key") or data.get("secret_key") or "").strip()
@@ -10543,7 +12199,9 @@ async def s3_deploy_handler(request: Request):
                         for rec in rdata.get("result") or []:
                             rname = (rec.get("name") or "").lower()
                             rcontent = (rec.get("content") or "").lower()
-                            if "s3-website" in rcontent or rname in (domain, f"www.{domain}"):
+                            # Only records this tool created: anything pointing at an S3 website endpoint,
+                            # plus the www -> root CNAME. Other root / www records are left alone.
+                            if "s3-website" in rcontent or (rname == f"www.{domain}" and rcontent.rstrip(".") == domain):
                                 dst, _ = _cf_call(
                                     "DELETE",
                                     f"https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records/{rec['id']}",
@@ -10568,21 +12226,59 @@ async def s3_deploy_handler(request: Request):
             ssl_status = "Pending"
 
             try:
+                already_mine = False
                 try:
-                    if aws_region == "us-east-1":
+                    s3_client.head_bucket(Bucket=domain)
+                    already_mine = True  # in us-east-1 create_bucket would silently "succeed" on our own bucket
+                except ClientError:
+                    pass
+                try:
+                    if already_mine:
+                        website_created = f"Exists ({aws_region})"
+                    elif aws_region == "us-east-1":
                         s3_client.create_bucket(Bucket=domain)
+                        website_created = f"Created ({aws_region})"
                     else:
                         s3_client.create_bucket(
                             Bucket=domain,
                             CreateBucketConfiguration={"LocationConstraint": aws_region},
                         )
-                    website_created = f"Created ({aws_region})"
+                        website_created = f"Created ({aws_region})"
                 except ClientError as ce:
                     err_code = ce.response.get("Error", {}).get("Code", "")
-                    if err_code in ("BucketAlreadyOwnedByYou", "BucketAlreadyExists"):
+                    if err_code == "BucketAlreadyOwnedByYou":
+                        # Our own bucket from an earlier run: reuse it (this is what Retry needs).
                         website_created = f"Exists ({aws_region})"
+                    elif err_code == "BucketAlreadyExists":
+                        raise RuntimeError(
+                            f"Bucket name '{domain}' is already taken by another AWS account. "
+                            "S3 website hosting needs a bucket named exactly like the domain."
+                        ) from ce
                     else:
+                        # BucketAlreadyExists = the name belongs to another AWS account; anything else is a real error.
                         raise
+
+                if not confirm_overwrite:
+                    try:
+                        s3_client.head_object(Bucket=domain, Key="index.html")
+                        website_deployed = "Skipped (Already Exists)"
+                        return {
+                            "domain": domain,
+                            "ok": False,
+                            "account": acct_name,
+                            "website_created": website_created,
+                            "website_deployed": website_deployed,
+                            "records_added": "Skipped",
+                            "ssl_status": "Skipped",
+                            "detail": (
+                                f"Website Created: {website_created} | "
+                                f"Website Deployed: {website_deployed} | "
+                                f"Records Added: Skipped | "
+                                f"SSL Status: Skipped"
+                            ),
+                        }
+                    except ClientError:
+                        pass
 
                 s3_client.delete_public_access_block(Bucket=domain)
                 policy = {
@@ -10591,12 +12287,22 @@ async def s3_deploy_handler(request: Request):
                         {
                             "Sid": "PublicReadGetObject",
                             "Effect": "Allow",
+                            "Principal": "*",
                             "Action": "s3:GetObject",
                             "Resource": f"arn:aws:s3:::{domain}/*",
                         }
                     ],
                 }
-                s3_client.put_bucket_policy(Bucket=domain, Policy=json.dumps(policy))
+                try:
+                    s3_client.put_bucket_policy(Bucket=domain, Policy=json.dumps(policy))
+                except ClientError as pe:
+                    if pe.response.get("Error", {}).get("Code", "") == "AccessDenied":
+                        raise RuntimeError(
+                            "AccessDenied setting the public-read bucket policy. Turn off account-level "
+                            "'Block Public Access' (S3 console → Block Public Access settings for this account) "
+                            "and make sure the IAM user has s3:PutBucketPolicy."
+                        ) from pe
+                    raise
                 s3_client.put_bucket_website(
                     Bucket=domain,
                     WebsiteConfiguration={
@@ -10609,7 +12315,10 @@ async def s3_deploy_handler(request: Request):
                 site_html = None
                 gem_err = ""
                 bp_info = {}
-                if use_gemini:
+                if domain in prebuilt_html:
+                    site_html = prebuilt_html[domain]
+                    gen_engine = "Previewed Design (reused, no regeneration)"
+                elif use_gemini:
                     site_html, gem_model, gem_err, bp_info = _generate_gemini_site_with_meta(
                         domain=domain,
                         brand=_humanize_brand(domain),
@@ -10618,6 +12327,8 @@ async def s3_deploy_handler(request: Request):
                         custom_prompt=custom_prompt,
                         reference_url=reference_url,
                         gemini_api_key=gemini_api_key,
+                        ai_provider=ai_provider,
+                        ai_model=ai_model,
                         batch_idx=idx,
                         total_domains=len(domains),
                         custom_industry=custom_industry,
@@ -10637,9 +12348,10 @@ async def s3_deploy_handler(request: Request):
                         subscriber_count_text=subscriber_count_text,
                     )
                     if site_html:
-                        gen_engine = f"Gemini AI • {gem_model}"
+                        gen_engine = f"{ai_label} • {gem_model}"
                     else:
-                        gen_engine = "Local Fallback"
+                        short_err = re.sub(r"\s+", " ", str(gem_err or "unknown error"))[:220]
+                        gen_engine = f"Local Fallback — {ai_label} failed: {short_err}"
 
                 site_payload = _build_domain_site_payload(
                     domain,
@@ -10664,30 +12376,15 @@ async def s3_deploy_handler(request: Request):
                     include_subscriber_count=include_subscriber_count,
                     subscriber_count_text=subscriber_count_text,
                 )
-                if not site_html:
+                if site_html:
+                    site_html, mods_added = _finalize_ai_site(site_html, domain, mod_opts, idx)
+                    if mods_added:
+                        gen_engine += f" + added: {', '.join(mods_added)}"
+                else:
                     site_html = site_payload["html"]
+                    if mod_opts.get("include_seo_pack"):
+                        site_html = _apply_seo_pack(site_html, domain)
 
-                if not confirm_overwrite:
-                    try:
-                        s3_client.head_object(Bucket=domain, Key="index.html")
-                        website_deployed = "Skipped (Already Exists)"
-                        return {
-                            "domain": domain,
-                            "ok": False,
-                            "account": acct_name,
-                            "website_created": website_created,
-                            "website_deployed": website_deployed,
-                            "records_added": "Skipped",
-                            "ssl_status": "Skipped",
-                            "detail": (
-                                f"Website Created: {website_created} | "
-                                f"Website Deployed: {website_deployed} | "
-                                f"Records Added: Skipped | "
-                                f"SSL Status: Skipped"
-                            ),
-                        }
-                    except ClientError:
-                        pass
 
                 s3_client.put_object(
                     Bucket=domain,
@@ -10695,6 +12392,18 @@ async def s3_deploy_handler(request: Request):
                     Body=site_html.encode("utf-8"),
                     ContentType="text/html; charset=utf-8",
                 )
+
+                if mod_opts.get("include_seo_pack"):
+                    seo_pages = ["index.html"]
+                    if website_type == "mpa":
+                        seo_pages = list(WEBSITE_TYPE_CATALOG.get(website_type, WEBSITE_TYPE_CATALOG["corporate"])[1])
+                    for seo_key, seo_body in _seo_side_files(domain, seo_pages).items():
+                        s3_client.put_object(
+                            Bucket=domain,
+                            Key=seo_key,
+                            Body=seo_body.encode("utf-8"),
+                            ContentType="text/plain; charset=utf-8" if seo_key.endswith(".txt") else "application/xml",
+                        )
 
                 if site_payload.get("unsubscribe_html"):
                     s3_client.put_object(
@@ -10741,8 +12450,10 @@ async def s3_deploy_handler(request: Request):
                     ),
                 }
 
+            cf_failed = False
             if hdrs and zone_id:
                 added_hosts = []
+                failed_hosts = []
                 targets = [(domain, s3_endpoint)] + ([(f"www.{domain}", domain)] if add_www else [])
                 for host, target in targets:
                     _, existing = _cf_call(
@@ -10757,7 +12468,7 @@ async def s3_deploy_handler(request: Request):
                                 f"https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records/{rec['id']}",
                                 hdrs,
                             )
-                    cst, _ = _cf_call(
+                    cst, cres = _cf_call(
                         "POST",
                         f"https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records",
                         hdrs,
@@ -10769,10 +12480,19 @@ async def s3_deploy_handler(request: Request):
                             "ttl": 1,
                         },
                     )
-                    if cst in (200, 201):
+                    if cst in (200, 201) and cres.get("success") is not False:
                         added_hosts.append(f"{host} CNAME")
+                    else:
+                        cerr = ((cres.get("errors") or [{}])[0]).get("message") or f"HTTP {cst}"
+                        failed_hosts.append(f"{host} ({cerr})")
 
-                records_added = f"Added ({', '.join(added_hosts)})" if added_hosts else "Updated CNAME"
+                parts = []
+                if added_hosts:
+                    parts.append(f"Added ({', '.join(added_hosts)})")
+                if failed_hosts:
+                    parts.append(f"CNAME Failed: {'; '.join(failed_hosts)}")
+                records_added = " • ".join(parts) or "No records changed"
+                cf_failed = any(f.startswith(f"{domain} (") for f in failed_hosts)  # the root CNAME is required
 
                 ssl_parts = []
                 if set_flex:
@@ -10806,14 +12526,14 @@ async def s3_deploy_handler(request: Request):
 
             return {
                 "domain": domain,
-                "ok": True,
+                "ok": not cf_failed,
                 "account": acct_name,
                 "website_created": website_created,
                 "website_deployed": website_deployed,
                 "records_added": records_added,
                 "ssl_status": ssl_status,
                 "gen_engine": gen_engine,
-                "gemini_error": gem_err if not site_html else "",
+                "gemini_error": gem_err if (use_gemini and gen_engine.startswith("Local Fallback")) else "",
                 "live_url": f"https://{domain}",
                 "s3_url": f"http://{s3_endpoint}",
                 "layout_name": bp_info.get("layout_name") or f"Template #{(idx % 5) + 1}",
@@ -10826,7 +12546,47 @@ async def s3_deploy_handler(request: Request):
                 ),
             }
 
-        results = await asyncio.gather(*(asyncio.to_thread(_process_one, d, idx) for idx, d in enumerate(domains)))
+        def _safe_process(domain: str, idx: int) -> dict:
+            try:
+                return _process_one(domain, idx)
+            except Exception as exc:  # one bad domain must not sink the whole batch
+                return {"domain": domain, "ok": False, "account": "", "detail": f"Unexpected error: {exc}"}
+
+        if str(data.get("stream", "false")).lower() == "true":
+            # NDJSON stream: {"type":"start"} -> {"type":"working",idx} / {"type":"row",idx,row} per domain -> {"type":"done"}
+            async def _ndjson():
+                loop = asyncio.get_running_loop()
+                queue: asyncio.Queue = asyncio.Queue()
+
+                def _run(domain: str, idx: int):
+                    loop.call_soon_threadsafe(queue.put_nowait, {"type": "working", "idx": idx, "domain": domain})
+                    row = _safe_process(domain, idx)
+                    loop.call_soon_threadsafe(queue.put_nowait, {"type": "row", "idx": idx, "row": row})
+
+                yield json.dumps({"type": "start", "total": len(domains), "domains": domains, "action": action}) + "\n"
+                tasks = [loop.run_in_executor(_S3_SITE_POOL, _run, d, i) for i, d in enumerate(domains)]
+                results_s: list = [None] * len(domains)
+                done = passed = 0
+                try:
+                    while done < len(domains):
+                        msg = await queue.get()
+                        if msg["type"] == "row":
+                            results_s[msg["idx"]] = msg["row"]
+                            done += 1
+                            passed += 1 if msg["row"].get("ok") else 0
+                            msg.update({"done": done, "passed": passed, "failed": done - passed, "total": len(domains)})
+                        yield json.dumps(msg) + "\n"
+                finally:
+                    for t in tasks:
+                        t.cancel()  # client gone: drop the queue-waiting wrappers (running threads finish on their own)
+                yield json.dumps({"type": "done", "ok": True, "total": len(domains), "passed": passed,
+                                  "failed": len(domains) - passed, "results": results_s}) + "\n"
+
+            return StreamingResponse(_ndjson(), media_type="application/x-ndjson",
+                                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+        loop = asyncio.get_running_loop()
+        results = await asyncio.gather(*(loop.run_in_executor(_S3_SITE_POOL, _safe_process, d, idx) for idx, d in enumerate(domains)))
         ok_count = sum(1 for r in results if r["ok"])
         return {
             "ok": True,
@@ -10937,6 +12697,14 @@ def _gws_resolve_access_token(
             return "", f"OAuth refresh failed: {exc}"
 
     return tok, ("" if tok else "Provide a Google Workspace OAuth2 Access Token (ya29...) or Client ID + Secret + Refresh Token.")
+
+
+def _gws_safe_json(resp) -> dict:
+    try:
+        parsed = resp.json() if getattr(resp, "text", "") else {}
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
 
 
 def _gws_generate_password(length: int = 14) -> str:
@@ -11150,49 +12918,75 @@ def _generate_unique_gws_users_for_domain(
     return out, collisions_prevented
 
 
+@app.get("/api/gws/health")
+async def gws_health_check():
+    return {"ok": True, "build": "gws-v3", "json_native": True}
+
+
 @app.post("/api/gws/check-token")
 async def gws_check_token(request: Request):
-    data = await request.json()
-    tok, tok_err = _gws_resolve_access_token(
-        access_token=data.get("token") or "",
-        refresh_token=data.get("refresh_token") or "",
-        client_id=data.get("client_id") or "",
-        client_secret=data.get("client_secret") or "",
-    )
-    if not tok:
-        return {"ok": False, "error": tok_err or "Empty OAuth token."}
     try:
+        try:
+            data = await request.json()
+        except Exception as exc:
+            return JSONResponse({"ok": False, "server_build": "gws-v3", "error": f"Invalid JSON payload: {exc}"}, status_code=400)
+        if not isinstance(data, dict):
+            return JSONResponse({"ok": False, "server_build": "gws-v3", "error": "Invalid JSON object."}, status_code=400)
+        tok, tok_err = _gws_resolve_access_token(
+            access_token=data.get("token") or "",
+            refresh_token=data.get("refresh_token") or "",
+            client_id=data.get("client_id") or "",
+            client_secret=data.get("client_secret") or "",
+        )
+        if not tok:
+            return {"ok": False, "server_build": "gws-v3", "error": tok_err or "Empty OAuth token."}
         r = SHARED_HTTP.get(
             "https://oauth2.googleapis.com/tokeninfo",
             params={"access_token": tok},
             timeout=TIMEOUT,
         )
         info = r.json() if r.text else {}
+        if not isinstance(info, dict):
+            info = {}
         if r.status_code != 200:
-            return {"ok": False, "error": info.get("error_description") or info.get("error") or "Token expired or invalid"}
+            return {"ok": False, "server_build": "gws-v3", "error": info.get("error_description") or info.get("error") or "Token expired or invalid"}
         expires_in = int(info.get("expires_in", 0))
-        customer_id = (data.get("customer_id") or "my_customer").strip() or "my_customer"
+        raw_cust_id = str(data.get("customer_id") or "my_customer").strip() or "my_customer"
+        customer_id = "my_customer" if raw_cust_id.isdigit() else raw_cust_id
         customer_domain = ""
+        detected_customer_id = ""
         try:
             cust_r = SHARED_HTTP.get(
                 f"https://admin.googleapis.com/admin/directory/v1/customers/{urllib.parse.quote(customer_id)}",
                 headers={"Authorization": f"Bearer {tok}"},
                 timeout=8,
             )
+            if cust_r.status_code != 200 and customer_id != "my_customer":
+                cust_r = SHARED_HTTP.get(
+                    "https://admin.googleapis.com/admin/directory/v1/customers/my_customer",
+                    headers={"Authorization": f"Bearer {tok}"},
+                    timeout=8,
+                )
             if cust_r.status_code == 200:
-                customer_domain = (cust_r.json() or {}).get("customerDomain") or ""
+                cj = cust_r.json() or {}
+                if isinstance(cj, dict):
+                    customer_domain = cj.get("customerDomain") or ""
+                    detected_customer_id = cj.get("id") or ""
         except Exception:
             pass
         return {
             "ok": expires_in > 0,
+            "server_build": "gws-v3",
             "expires_in": expires_in,
             "email": info.get("email", ""),
             "scope": info.get("scope", ""),
             "customer_domain": customer_domain,
-            "refreshed_token": tok if tok != (data.get("token") or "").strip() else "",
+            "detected_customer_id": detected_customer_id,
+            "replaced_numeric_id": raw_cust_id.isdigit(),
+            "refreshed_token": tok if tok != str(data.get("token") or "").strip() else "",
         }
     except Exception as exc:
-        return {"ok": False, "error": str(exc)[:120]}
+        return JSONResponse({"ok": False, "server_build": "gws-v3", "error": f"{type(exc).__name__}: {str(exc)[:180]}"}, status_code=200)
 
 
 def _parse_gws_dkim_inputs(dkim_text: str, default_selector: str = "google") -> tuple[str, dict[str, tuple[str, str]]]:
@@ -11245,7 +13039,8 @@ async def bulk_gws_handler(request: Request):
         return JSONResponse({"ok": False, "error": f"Invalid JSON payload: {exc}"}, status_code=400)
 
     mode = (data.get("gws_mode") or "add_verify_and_users").strip().lower()
-    customer_id = (data.get("customer_id") or "my_customer").strip() or "my_customer"
+    raw_customer_id = (data.get("customer_id") or "my_customer").strip() or "my_customer"
+    customer_id = "my_customer" if raw_customer_id.isdigit() else raw_customer_id
     dry_run = str(data.get("dry_run", "false")).lower() == "true"
 
     user, _ = check_tab_permission(request, required_tab="gws", require_write=(not dry_run and mode != "check_status"))
@@ -11391,6 +13186,8 @@ async def bulk_gws_handler(request: Request):
     global_local_lock = threading.Lock()
     used_locals_global: set[str] = set()
     dup_stats_lock = threading.Lock()
+    user_create_lock = threading.Lock()
+    user_halt_reason = {"msg": ""}
     total_duplicates_prevented = 0
 
     def _find_cf_zone(root_dom: str):
@@ -11600,10 +13397,10 @@ async def bulk_gws_handler(request: Request):
         if mode == "check_status":
             try:
                 dr = gws_sess.get(
-                    f"https://admin.googleapis.com/admin/directory/v1/customers/{urllib.parse.quote(customer_id)}/domains/{urllib.parse.quote(dom)}",
+                    f"https://admin.googleapis.com/admin/directory/v1/customer/{urllib.parse.quote(customer_id)}/domains/{urllib.parse.quote(dom)}",
                     timeout=TIMEOUT,
                 )
-                djson = dr.json() if dr.text else {}
+                djson = _gws_safe_json(dr)
                 if dr.status_code == 200:
                     is_ver = bool(djson.get("verified"))
                     is_prim = bool(djson.get("isPrimary"))
@@ -11619,7 +13416,7 @@ async def bulk_gws_handler(request: Request):
                     params={"customer": customer_id, "domain": dom, "maxResults": 100},
                     timeout=TIMEOUT,
                 )
-                ujson = ur.json() if ur.text else {}
+                ujson = _gws_safe_json(ur)
                 if ur.status_code == 200:
                     ulist = ujson.get("users") or []
                     users_status = f"{len(ulist)} user(s) found"
@@ -11664,11 +13461,11 @@ async def bulk_gws_handler(request: Request):
         if mode in ("add_verify_and_users", "add_domains_only"):
             try:
                 add_r = gws_sess.post(
-                    f"https://admin.googleapis.com/admin/directory/v1/customers/{urllib.parse.quote(customer_id)}/domains",
+                    f"https://admin.googleapis.com/admin/directory/v1/customer/{urllib.parse.quote(customer_id)}/domains",
                     json={"domainName": dom},
                     timeout=TIMEOUT,
                 )
-                add_j = add_r.json() if add_r.text else {}
+                add_j = _gws_safe_json(add_r)
                 if add_r.status_code in (200, 201):
                     domain_status = "Added to GWS"
                     if add_j.get("verified"):
@@ -11696,10 +13493,11 @@ async def bulk_gws_handler(request: Request):
                 try:
                     # First check if already verified in GWS
                     chk_r = gws_sess.get(
-                        f"https://admin.googleapis.com/admin/directory/v1/customers/{urllib.parse.quote(customer_id)}/domains/{urllib.parse.quote(dom)}",
+                        f"https://admin.googleapis.com/admin/directory/v1/customer/{urllib.parse.quote(customer_id)}/domains/{urllib.parse.quote(dom)}",
                         timeout=TIMEOUT,
                     )
-                    if chk_r.status_code == 200 and (chk_r.json() or {}).get("verified"):
+                    chk_j = _gws_safe_json(chk_r)
+                    if chk_r.status_code == 200 and chk_j.get("verified"):
                         ver_status = "Already Verified"
                     else:
                         tok_r = gws_sess.post(
@@ -11707,7 +13505,7 @@ async def bulk_gws_handler(request: Request):
                             json={"verificationMethod": "DNS_TXT", "site": {"type": "INET_DOMAIN", "identifier": dom}},
                             timeout=TIMEOUT,
                         )
-                        tok_j = tok_r.json() if tok_r.text else {}
+                        tok_j = _gws_safe_json(tok_r)
                         sv_txt = tok_j.get("token") or ""
                         if not sv_txt:
                             sv_err = (tok_j.get("error") or {}).get("message") or f"SiteVer Token HTTP {tok_r.status_code}"
@@ -11723,19 +13521,28 @@ async def bulk_gws_handler(request: Request):
                                 overall_ok = False
                             else:
                                 dns_notes.append("TXT Verification Added")
-                                time.sleep(1.5)
-                                vr = gws_sess.post(
-                                    "https://www.googleapis.com/siteVerification/v1/webResource",
-                                    params={"verificationMethod": "DNS_TXT"},
-                                    json={"site": {"type": "INET_DOMAIN", "identifier": dom}},
-                                    timeout=TIMEOUT,
-                                )
-                                vj = vr.json() if vr.text else {}
-                                if vr.status_code in (200, 201):
+                                verified_ok = False
+                                last_v_err = ""
+                                for wait_sec in (4.0, 5.0, 6.0, 8.0):
+                                    time.sleep(wait_sec)
+                                    vr = gws_sess.post(
+                                        "https://www.googleapis.com/siteVerification/v1/webResource",
+                                        params={"verificationMethod": "DNS_TXT"},
+                                        json={"site": {"type": "INET_DOMAIN", "identifier": dom}},
+                                        timeout=TIMEOUT,
+                                    )
+                                    vj = _gws_safe_json(vr)
+                                    if vr.status_code in (200, 201):
+                                        verified_ok = True
+                                        break
+                                    last_v_err = (vj.get("error") or {}).get("message") or f"Verify HTTP {vr.status_code}"
+                                    low_ve = last_v_err.lower()
+                                    if not any(k in low_ve for k in ("could not be found", "verification token", "try again", "timed out")):
+                                        break
+                                if verified_ok:
                                     ver_status = "Verified via DNS TXT"
                                 else:
-                                    v_err = (vj.get("error") or {}).get("message") or f"Verify HTTP {vr.status_code}"
-                                    ver_status = f"TXT Added — Pending ({v_err[:60]})"
+                                    ver_status = f"TXT Added — Pending ({last_v_err[:60]})"
                                     overall_ok = False
                 except Exception as exc:
                     ver_status = f"Verify Error ({str(exc)[:70]})"
@@ -11786,7 +13593,7 @@ async def bulk_gws_handler(request: Request):
                         lr = gws_sess.get("https://admin.googleapis.com/admin/directory/v1/users", params=q_params, timeout=TIMEOUT)
                         if lr.status_code != 200:
                             break
-                        lj = lr.json() if lr.text else {}
+                        lj = _gws_safe_json(lr)
                         for ex_u in (lj.get("users") or []):
                             pe = str(ex_u.get("primaryEmail") or "").strip().lower()
                             if pe:
@@ -11809,6 +13616,26 @@ async def bulk_gws_handler(request: Request):
                 for u in dom_users:
                     pw = u["password"]
                     u_role = "Admin" if u.get("is_admin") else "User"
+                    with user_create_lock:
+                        halted_msg = user_halt_reason["msg"]
+                    if halted_msg:
+                        users_failed_count += 1
+                        overall_ok = False
+                        created_users_out.append({
+                            "email": u["email"],
+                            "password": pw,
+                            "name": f"{u['first_name']} {u['last_name']}",
+                            "first_name": u["first_name"],
+                            "last_name": u["last_name"],
+                            "org_unit": u["org_unit"],
+                            "aliases": u["aliases"],
+                            "role": u_role,
+                            "ok": False,
+                            "state": "failed",
+                            "error": f"Stopped to protect GWS account: {halted_msg}"[:240],
+                            "status": "Stopped: GWS Account Anti-Abuse Lock",
+                        })
+                        continue
                     if not pw or len(pw) < 8:
                         users_failed_count += 1
                         overall_ok = False
@@ -11837,12 +13664,44 @@ async def bulk_gws_handler(request: Request):
                     if u.get("recovery_email"):
                         user_body["recoveryEmail"] = u["recovery_email"]
                     try:
-                        cr = gws_sess.post(
-                            "https://admin.googleapis.com/admin/directory/v1/users",
-                            json=user_body,
-                            timeout=TIMEOUT,
-                        )
-                        cj = cr.json() if cr.text else {}
+                        with user_create_lock:
+                            if user_halt_reason["msg"]:
+                                cr = None
+                                cj = {}
+                            else:
+                                time.sleep(0.45)
+                                cr = gws_sess.post(
+                                    "https://admin.googleapis.com/admin/directory/v1/users",
+                                    json=user_body,
+                                    timeout=TIMEOUT,
+                                )
+                                cj = _gws_safe_json(cr)
+                                if cr.status_code == 400 and domain_status in ("Added to GWS", "Already in GWS") and "domain not found" in json.dumps(cj).lower():
+                                    time.sleep(2.5)
+                                    cr = gws_sess.post(
+                                        "https://admin.googleapis.com/admin/directory/v1/users",
+                                        json=user_body,
+                                        timeout=TIMEOUT,
+                                    )
+                                    cj = _gws_safe_json(cr)
+                        if cr is None:
+                            users_failed_count += 1
+                            overall_ok = False
+                            created_users_out.append({
+                                "email": u["email"],
+                                "password": pw,
+                                "name": f"{u['first_name']} {u['last_name']}",
+                                "first_name": u["first_name"],
+                                "last_name": u["last_name"],
+                                "org_unit": u["org_unit"],
+                                "aliases": u["aliases"],
+                                "role": u_role,
+                                "ok": False,
+                                "state": "failed",
+                                "error": f"Stopped to protect GWS account: {user_halt_reason['msg']}"[:240],
+                                "status": "Stopped: GWS Account Anti-Abuse Lock",
+                            })
+                            continue
                         if cr.status_code in (200, 201):
                             u_state = "Created"
                             if u.get("is_admin"):
@@ -11903,6 +13762,11 @@ async def bulk_gws_handler(request: Request):
                             users_failed_count += 1
                             overall_ok = False
                             u_err = (cj.get("error") or {}).get("message") or f"HTTP {cr.status_code}"
+                            low_ue = u_err.lower()
+                            if "abusive behavior" in low_ue or "user account creation is disallowed" in low_ue or "insufficient licenses" in low_ue:
+                                with user_create_lock:
+                                    if not user_halt_reason["msg"]:
+                                        user_halt_reason["msg"] = u_err[:200]
                             created_users_out.append({
                                 "email": u["email"],
                                 "password": pw,
@@ -11914,8 +13778,8 @@ async def bulk_gws_handler(request: Request):
                                 "role": u_role,
                                 "ok": False,
                                 "state": "failed",
-                                "error": u_err[:120],
-                                "status": f"Failed: {u_err[:80]}",
+                                "error": u_err[:240],
+                                "status": f"Failed: {u_err[:140]}",
                             })
                     except Exception as exc:
                         users_failed_count += 1
@@ -11958,19 +13822,1222 @@ async def bulk_gws_handler(request: Request):
             "detail": f"Domain: {domain_status} | Verify: {ver_status} | DNS: {dns_status} | Users: {users_status}",
         }
 
-    results = await asyncio.gather(*[asyncio.to_thread(_process_gws_domain, d) for d in domains])
-    passed_count = sum(1 for r in results if r.get("ok"))
-    all_users_flat = [u for r in results for u in (r.get("created_users") or [])]
-    u_succeeded = sum(1 for u in all_users_flat if u.get("ok"))
-    u_failed = sum(1 for u in all_users_flat if not u.get("ok"))
+    try:
+        results = await asyncio.gather(*[asyncio.to_thread(_process_gws_domain, d) for d in domains])
+        passed_count = sum(1 for r in results if r.get("ok"))
+        all_users_flat = [u for r in results for u in (r.get("created_users") or [])]
+        u_succeeded = sum(1 for u in all_users_flat if u.get("ok"))
+        u_failed = sum(1 for u in all_users_flat if not u.get("ok"))
+        return {
+            "ok": True,
+            "total": len(results),
+            "passed": passed_count,
+            "failed": len(results) - passed_count,
+            "users_total": len(all_users_flat),
+            "users_succeeded": u_succeeded,
+            "users_failed": u_failed,
+            "duplicates_prevented": total_duplicates_prevented,
+            "results": results,
+        }
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:220]}"}, status_code=500)
+
+
+@app.post("/api/gws/fetch-users")
+async def gws_fetch_users(request: Request):
+    user, err = check_tab_permission(request, required_tab="gws", require_write=False)
+    if err:
+        return JSONResponse({"ok": False, "error": err}, status_code=403)
+    try:
+        data = await request.json()
+        if not isinstance(data, dict):
+            return JSONResponse({"ok": False, "error": "Invalid JSON object."}, status_code=400)
+        raw_cust_id = str(data.get("customer_id") or "my_customer").strip() or "my_customer"
+        customer_id = "my_customer" if raw_cust_id.isdigit() else raw_cust_id
+        gws_token, tok_err = _gws_resolve_access_token(
+            access_token=str(data.get("gws_token") or data.get("token") or ""),
+            refresh_token=str(data.get("gws_refresh_token") or data.get("refresh_token") or ""),
+            client_id=str(data.get("gws_client_id") or data.get("client_id") or ""),
+            client_secret=str(data.get("gws_client_secret") or data.get("client_secret") or ""),
+        )
+        if not gws_token:
+            return JSONResponse({"ok": False, "error": tok_err or "Missing Google Workspace OAuth2 token."}, status_code=400)
+
+        filter_domains = {
+            str(d or "").strip().lower().rstrip(".")
+            for d in (data.get("domains") or [])
+            if str(d or "").strip() and "." in str(d)
+        }
+
+        def _fetch_sync() -> dict:
+            headers = {"Authorization": f"Bearer {gws_token}", "Content-Type": "application/json"}
+            gws_sess = build_resilient_session(headers)
+
+            # 1. Fetch all domains in GWS account
+            account_domains: list[dict] = []
+            dr = gws_sess.get(
+                f"https://admin.googleapis.com/admin/directory/v1/customer/{urllib.parse.quote(customer_id)}/domains",
+                timeout=TIMEOUT,
+            )
+            dj = _gws_safe_json(dr)
+            if dr.status_code == 200:
+                for item in (dj.get("domains") or []):
+                    dn = str(item.get("domainName") or "").strip().lower()
+                    if dn:
+                        account_domains.append({
+                            "domain": dn,
+                            "verified": bool(item.get("verified")),
+                            "is_primary": bool(item.get("isPrimary")),
+                        })
+
+            # 2. Fetch current users across the account (or scoped by filter_domains)
+            users_out: list[dict] = []
+            domain_counts: dict[str, int] = {}
+            target_dom_list = sorted(filter_domains) if (filter_domains and len(filter_domains) <= 5) else [None]
+
+            for scope_dom in target_dom_list:
+                page_tok = ""
+                for _ in range(25):
+                    q_params = {"customer": customer_id, "maxResults": 500}
+                    if scope_dom:
+                        q_params["domain"] = scope_dom
+                    if page_tok:
+                        q_params["pageToken"] = page_tok
+                    ur = gws_sess.get(
+                        "https://admin.googleapis.com/admin/directory/v1/users",
+                        params=q_params,
+                        timeout=TIMEOUT,
+                    )
+                    uj = _gws_safe_json(ur)
+                    if ur.status_code != 200:
+                        msg = (uj.get("error") or {}).get("message") or f"HTTP {ur.status_code}"
+                        return {"ok": False, "error": f"Failed fetching GWS users: {msg}"}
+                    for uitem in (uj.get("users") or []):
+                        em = str(uitem.get("primaryEmail") or "").strip().lower()
+                        if "@" not in em:
+                            continue
+                        udom = em.split("@", 1)[1]
+                        if filter_domains and udom not in filter_domains:
+                            continue
+                        is_adm = bool(uitem.get("isAdmin") or uitem.get("isDelegatedAdmin"))
+                        full_name = str((uitem.get("name") or {}).get("fullName") or "").strip()
+                        users_out.append({
+                            "email": em,
+                            "domain": udom,
+                            "name": full_name,
+                            "is_admin": is_adm,
+                            "role": "Admin" if is_adm else "User",
+                            "suspended": bool(uitem.get("suspended")),
+                            "status": "Suspended" if uitem.get("suspended") else "Active",
+                            "org_unit": uitem.get("orgUnitPath") or "/",
+                            "last_login_time": str(uitem.get("lastLoginTime") or "")[:19].replace("T", " "),
+                            "creation_time": str(uitem.get("creationTime") or "")[:10],
+                        })
+                        domain_counts[udom] = domain_counts.get(udom, 0) + 1
+                    page_tok = str(uj.get("nextPageToken") or "").strip()
+                    if not page_tok:
+                        break
+
+            # Include domains with 0 users too so user sees full domain list
+            all_dom_names = {d["domain"] for d in account_domains} | set(domain_counts.keys())
+            domains_summary = sorted(
+                [
+                    {
+                        "domain": dn,
+                        "user_count": domain_counts.get(dn, 0),
+                        "verified": next((d["verified"] for d in account_domains if d["domain"] == dn), True),
+                        "is_primary": next((d["is_primary"] for d in account_domains if d["domain"] == dn), False),
+                    }
+                    for dn in all_dom_names
+                    if not filter_domains or dn in filter_domains
+                ],
+                key=lambda x: (-x["user_count"], x["domain"]),
+            )
+            users_out.sort(key=lambda u: (u["domain"], u["email"]))
+            return {
+                "ok": True,
+                "server_build": "gws-v3",
+                "total_users": len(users_out),
+                "total_domains": len(domains_summary),
+                "domains": domains_summary,
+                "users": users_out,
+                "refreshed_token": gws_token if gws_token != str(data.get("gws_token") or data.get("token") or "").strip() else "",
+            }
+
+        res_payload = await asyncio.to_thread(_fetch_sync)
+        return res_payload
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:220]}"}, status_code=200)
+
+
+@app.post("/api/gws/delete-users")
+async def gws_delete_users(request: Request):
+    user, err = check_tab_permission(request, required_tab="gws", require_write=True)
+    if err:
+        return JSONResponse({"ok": False, "error": err}, status_code=403)
+    try:
+        data = await request.json()
+        if not isinstance(data, dict):
+            return JSONResponse({"ok": False, "error": "Invalid JSON object."}, status_code=400)
+        raw_cust_id = str(data.get("customer_id") or "my_customer").strip() or "my_customer"
+        customer_id = "my_customer" if raw_cust_id.isdigit() else raw_cust_id
+        gws_token, tok_err = _gws_resolve_access_token(
+            access_token=str(data.get("gws_token") or data.get("token") or ""),
+            refresh_token=str(data.get("gws_refresh_token") or data.get("refresh_token") or ""),
+            client_id=str(data.get("gws_client_id") or data.get("client_id") or ""),
+            client_secret=str(data.get("gws_client_secret") or data.get("client_secret") or ""),
+        )
+        if not gws_token:
+            return JSONResponse({"ok": False, "error": tok_err or "Missing Google Workspace OAuth2 token."}, status_code=400)
+
+        emails_raw = data.get("emails") if isinstance(data.get("emails"), list) else []
+        target_domains = {
+            str(d or "").strip().lower().rstrip(".")
+            for d in (data.get("domains") or [])
+            if str(d or "").strip() and "." in str(d)
+        }
+        skip_admins = str(data.get("skip_admins", "true")).lower() == "true"
+
+        clean_emails: list[str] = []
+        seen_em: set[str] = set()
+        for raw_em in emails_raw:
+            em = str(raw_em or "").strip().lower()
+            if "@" not in em or em in seen_em:
+                continue
+            if target_domains and em.split("@", 1)[1] not in target_domains:
+                continue
+            seen_em.add(em)
+            clean_emails.append(em)
+
+        if not clean_emails and not target_domains:
+            return JSONResponse({"ok": False, "error": "Select at least one user or domain to delete."}, status_code=400)
+
+        log_activity(user, "gws_delete_users", "users", str(len(clean_emails) or len(target_domains)), f"skip_admins={skip_admins}")
+
+        def _delete_sync() -> dict:
+            headers = {"Authorization": f"Bearer {gws_token}", "Content-Type": "application/json"}
+            gws_sess = build_resilient_session(headers)
+
+            # Lookup admin emails first so protected admins are never deleted accidentally when skip_admins=True
+            admin_emails: set[str] = set()
+            if skip_admins:
+                try:
+                    ar = gws_sess.get(
+                        "https://admin.googleapis.com/admin/directory/v1/users",
+                        params={"customer": customer_id, "query": "isAdmin=true", "maxResults": 500},
+                        timeout=TIMEOUT,
+                    )
+                    aj = _gws_safe_json(ar)
+                    if ar.status_code == 200:
+                        for adm in (aj.get("users") or []):
+                            ae = str(adm.get("primaryEmail") or "").strip().lower()
+                            if ae:
+                                admin_emails.add(ae)
+                except Exception:
+                    pass
+
+            # If caller passed only domains (without explicit email list), fetch users for those domains
+            if not clean_emails and target_domains:
+                for dom in sorted(target_domains):
+                    page_tok = ""
+                    for _ in range(15):
+                        qp = {"customer": customer_id, "domain": dom, "maxResults": 500}
+                        if page_tok:
+                            qp["pageToken"] = page_tok
+                        lr = gws_sess.get("https://admin.googleapis.com/admin/directory/v1/users", params=qp, timeout=TIMEOUT)
+                        lj = _gws_safe_json(lr)
+                        if lr.status_code != 200:
+                            break
+                        for uitem in (lj.get("users") or []):
+                            pe = str(uitem.get("primaryEmail") or "").strip().lower()
+                            if pe and pe not in seen_em:
+                                seen_em.add(pe)
+                                clean_emails.append(pe)
+                            if bool(uitem.get("isAdmin") or uitem.get("isDelegatedAdmin")) and pe:
+                                admin_emails.add(pe)
+                        page_tok = str(lj.get("nextPageToken") or "").strip()
+                        if not page_tok:
+                            break
+
+            if not clean_emails:
+                return {"ok": False, "error": "No matching users found to delete."}
+
+            results_out: list[dict] = []
+            per_domain_stats: dict[str, dict] = {}
+            deleted_count = 0
+            skipped_count = 0
+            failed_count = 0
+
+            for em in clean_emails:
+                dom = em.split("@", 1)[1] if "@" in em else "-"
+                st = per_domain_stats.setdefault(dom, {"domain": dom, "deleted": 0, "skipped": 0, "failed": 0})
+                if skip_admins and em in admin_emails:
+                    skipped_count += 1
+                    st["skipped"] += 1
+                    results_out.append({
+                        "domain": dom,
+                        "email": em,
+                        "ok": True,
+                        "state": "skipped",
+                        "status": "Skipped (Admin Protected)",
+                        "error": "",
+                    })
+                    continue
+
+                try:
+                    time.sleep(0.15)
+                    dr = gws_sess.delete(
+                        f"https://admin.googleapis.com/admin/directory/v1/users/{urllib.parse.quote(em)}",
+                        timeout=TIMEOUT,
+                    )
+                    dj = _gws_safe_json(dr)
+                    if dr.status_code in (200, 204):
+                        deleted_count += 1
+                        st["deleted"] += 1
+                        results_out.append({
+                            "domain": dom,
+                            "email": em,
+                            "ok": True,
+                            "state": "deleted",
+                            "status": "Deleted",
+                            "error": "",
+                        })
+                    elif dr.status_code == 404:
+                        skipped_count += 1
+                        st["skipped"] += 1
+                        results_out.append({
+                            "domain": dom,
+                            "email": em,
+                            "ok": True,
+                            "state": "not_found",
+                            "status": "Already Not Found",
+                            "error": "",
+                        })
+                    else:
+                        failed_count += 1
+                        st["failed"] += 1
+                        d_err = (dj.get("error") or {}).get("message") or f"HTTP {dr.status_code}"
+                        results_out.append({
+                            "domain": dom,
+                            "email": em,
+                            "ok": False,
+                            "state": "failed",
+                            "status": f"Failed: {d_err[:120]}",
+                            "error": d_err[:220],
+                        })
+                except Exception as exc:
+                    failed_count += 1
+                    st["failed"] += 1
+                    results_out.append({
+                        "domain": dom,
+                        "email": em,
+                        "ok": False,
+                        "state": "failed",
+                        "status": f"Error: {str(exc)[:100]}",
+                        "error": str(exc)[:220],
+                    })
+
+            return {
+                "ok": True,
+                "server_build": "gws-v3",
+                "total": len(results_out),
+                "deleted_count": deleted_count,
+                "skipped_count": skipped_count,
+                "failed_count": failed_count,
+                "domain_summary": sorted(per_domain_stats.values(), key=lambda x: x["domain"]),
+                "results": results_out,
+            }
+
+        return await asyncio.to_thread(_delete_sync)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:220]}"}, status_code=200)
+
+# =============================================================================
+# TAB 19: BULK DOMAIN BLOCKLIST (DNSBL / URIBL) CHECKER + DOMAIN AGE (RDAP/WHOIS)
+# =============================================================================
+import socket as _bl_socket
+
+# Domain-based (URI) blocklists: queried as <domain>.<zone>
+BL_DOMAIN_LISTS = [
+    {
+        "id": "spamhaus_dbl", "name": "Spamhaus DBL", "zone": "dbl.spamhaus.org",
+        "delist": "https://check.spamhaus.org/",
+        "codes": {
+            "127.0.1.2": "Spam domain", "127.0.1.4": "Phishing domain", "127.0.1.5": "Malware domain",
+            "127.0.1.6": "Botnet C&C domain", "127.0.1.102": "Abused legit domain (spam)",
+            "127.0.1.103": "Abused legit redirector", "127.0.1.104": "Abused legit domain (phishing)",
+            "127.0.1.105": "Abused legit domain (malware)", "127.0.1.106": "Abused legit domain (botnet C&C)",
+        },
+        "refused": {
+            "127.255.255.252": "Typo in DNSBL name",
+            "127.255.255.254": "Query refused: public/open DNS resolver used",
+            "127.255.255.255": "Query refused: too many queries",
+        },
+    },
+    {
+        "id": "surbl", "name": "SURBL multi", "zone": "multi.surbl.org",
+        "delist": "https://www.surbl.org/surbl-analysis",
+        "bits": {8: "Phishing", 16: "Malware", 64: "Abuse / spam", 128: "Cracked / compromised site"},
+        "refused": {"127.0.0.1": "Query blocked by SURBL (resolver blocked or excessive queries)"},
+    },
+    {
+        "id": "uribl", "name": "URIBL multi", "zone": "multi.uribl.com",
+        "delist": "https://admin.uribl.com/",
+        "bits": {2: "URIBL Black (spam)", 4: "URIBL Grey (bulk/grey mail)", 8: "URIBL Red (new spam domain)"},
+        "refused": {"127.0.0.1": "Query refused by URIBL (public resolver or excessive queries)"},
+    },
+]
+
+# IP-based blocklists: queried as <reversed-ip>.<zone> for the domain's web (A) and mail (MX) IPs
+BL_IP_LISTS = [
+    {
+        "id": "spamhaus_zen", "name": "Spamhaus ZEN", "zone": "zen.spamhaus.org",
+        "delist": "https://check.spamhaus.org/",
+        "codes": {
+            "127.0.0.2": "SBL: spam source", "127.0.0.3": "SBL CSS: snowshoe spam",
+            "127.0.0.4": "XBL: exploited / botnet IP", "127.0.0.5": "XBL: exploited / botnet IP",
+            "127.0.0.6": "XBL: exploited / botnet IP", "127.0.0.7": "XBL: exploited / botnet IP",
+            "127.0.0.9": "SBL DROP: hijacked network",
+            "127.0.0.10": "PBL: ISP dynamic/end-user IP", "127.0.0.11": "PBL: dynamic/end-user IP",
+        },
+        # PBL is a policy list ("this IP should not send mail directly"), not a spam listing.
+        # Normal for web/CDN servers, so on its own it is reported as info, not as LISTED.
+        "policy": {"127.0.0.10", "127.0.0.11"},
+        "refused": {
+            "127.255.255.252": "Typo in DNSBL name",
+            "127.255.255.254": "Query refused: public/open DNS resolver used",
+            "127.255.255.255": "Query refused: too many queries",
+        },
+    },
+    {"id": "spamcop", "name": "SpamCop", "zone": "bl.spamcop.net", "delist": "https://www.spamcop.net/bl.shtml",
+     "codes": {"127.0.0.2": "Reported spam source"}},
+    {"id": "barracuda", "name": "Barracuda BRBL", "zone": "b.barracudacentral.org",
+     "delist": "https://www.barracudacentral.org/rbl/removal-request", "codes": {"127.0.0.2": "Poor sending reputation"}},
+    {"id": "psbl", "name": "PSBL (Surriel)", "zone": "psbl.surriel.com", "delist": "https://psbl.org/",
+     "codes": {"127.0.0.2": "Spam trap hits"}},
+    {"id": "uceprotect1", "name": "UCEPROTECT L1", "zone": "dnsbl-1.uceprotect.net",
+     "delist": "https://www.uceprotect.net/en/rblcheck.php", "codes": {"127.0.0.2": "Spam trap hits (single IP)"}},
+    {"id": "mailspike", "name": "Mailspike BL", "zone": "bl.mailspike.net", "delist": "https://mailspike.org/",
+     "codes": {"127.0.0.2": "Poor sending reputation"}},
+]
+
+_BL_NOT_FOUND_ERRNOS = {
+    getattr(_bl_socket, "EAI_NONAME", -2), getattr(_bl_socket, "EAI_NODATA", -5),
+    11001, 11004,  # Windows WSAHOST_NOT_FOUND / WSANO_DATA
+}
+
+_RDAP_BOOTSTRAP: dict = {"loaded_at": 0.0, "map": {}}
+_RDAP_LOCK = threading.Lock()
+# Max simultaneous RDAP requests per registry server, so big runs don't trip registry rate limits.
+_RDAP_PER_HOST = 10
+_RDAP_HOST_SEMS: dict = {}
+
+
+def _bl_dns_a(name: str) -> tuple[str, list[str]]:
+    """Resolve A records with the system resolver. Returns (state, ips); state is found|nxdomain|error."""
+    try:
+        _, _, ips = _bl_socket.gethostbyname_ex(name)
+        return "found", ips
+    except _bl_socket.gaierror as exc:
+        if exc.errno in _BL_NOT_FOUND_ERRNOS:
+            return "nxdomain", []
+        return "error", [str(exc)[:80]]
+    except Exception as exc:
+        return "error", [str(exc)[:80]]
+
+
+def _bl_interpret(lst: dict, answers: list[str]) -> tuple[str, str, str]:
+    """Return (state, code, meaning) where state is listed|policy|refused|invalid."""
+    for ip in answers:
+        if ip in (lst.get("refused") or {}):
+            return "refused", ip, lst["refused"][ip]
+    for ip in answers:
+        if not ip.startswith("127."):
+            return "invalid", ip, "Non-127.x answer: your DNS resolver rewrites NXDOMAIN, result unreliable"
+    policy_codes = lst.get("policy") or set()
+    if answers and all(ip in policy_codes for ip in answers):
+        return "policy", ", ".join(answers), ", ".join(lst["codes"].get(ip, ip) for ip in answers)
+    meanings = []
+    for ip in answers:
+        if ip in (lst.get("codes") or {}):
+            meanings.append(lst["codes"][ip])
+        elif lst.get("bits"):
+            try:
+                last = int(ip.rsplit(".", 1)[1])
+            except ValueError:
+                last = 0
+            meanings.extend(label for bit, label in lst["bits"].items() if last & bit)
+        else:
+            meanings.append(f"Listed ({ip})")
+    meaning = ", ".join(dict.fromkeys(m for m in meanings if m)) or "Listed"
+    return "listed", ", ".join(answers), meaning
+
+
+def _bl_make_http() -> requests.Session:
+    sess = requests.Session()
+    adapter = HTTPAdapter(pool_connections=32, pool_maxsize=128, max_retries=0)
+    sess.mount("https://", adapter)
+    sess.mount("http://", adapter)
+    return sess
+
+
+# Keep-alive HTTP pool shared by DNS-over-HTTPS and RDAP lookups (avoids a new TLS handshake per request).
+_BL_HTTP = _bl_make_http()
+
+
+class _BlRunCtx:
+    """Per-run shared state: one DNS thread pool + a de-duplicating lookup cache.
+
+    Domains on the same hosting / mail provider share IPs and MX hosts, so each unique
+    DNS question is asked only once per run, however many domains need it.
+    """
+
+    def __init__(self, dns_workers: int = 64):
+        self.pool = ThreadPoolExecutor(max_workers=dns_workers, thread_name_prefix="bl-dns")
+        self._futs: dict = {}
+        self._lock = threading.Lock()
+
+    def lookup(self, key: tuple, fn, *args):
+        with self._lock:
+            fut = self._futs.get(key)
+            if fut is None:
+                fut = self.pool.submit(fn, *args)
+                self._futs[key] = fut
+        return fut
+
+    def close(self):
+        self.pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _bl_doh(name: str, rtype: str) -> list[dict]:
+    """Normal (non-DNSBL) lookups via Cloudflare DNS-over-HTTPS JSON."""
+    r = _BL_HTTP.get(
+        "https://cloudflare-dns.com/dns-query",
+        params={"name": name, "type": rtype},
+        headers={"accept": "application/dns-json"},
+        timeout=8,
+    )
+    j = r.json() if r.ok else {}
+    return [a for a in (j.get("Answer") or []) if isinstance(a, dict)]
+
+
+def _bl_mx_hosts(domain: str) -> list[str]:
+    hosts = []
+    for a in _bl_doh(domain, "MX"):
+        if a.get("type") == 15:
+            parts = str(a.get("data", "")).split()
+            if len(parts) == 2:
+                hosts.append((int(parts[0]) if parts[0].isdigit() else 99, parts[1].rstrip(".").lower()))
+    return [h for _, h in sorted(hosts)[:2]]
+
+
+def _bl_ipv4s(name: str) -> list[str]:
+    """Public IPv4 addresses of `name`. Private / reserved IPs (10.x, 192.168.x, 127.x ...) are skipped:
+    public blocklists never list them, so checking them would only waste lookups."""
+    import ipaddress
+    state, ips = _bl_dns_a(name)
+    if state != "found":
+        return []
+    out = []
+    for ip in ips:
+        try:
+            if ipaddress.IPv4Address(ip).is_global:
+                out.append(ip)
+        except ValueError:
+            continue
+    return out
+
+
+def _bl_collect_ips(domain: str, ctx: _BlRunCtx) -> list[dict]:
+    """Web IPs (A of the domain) + mail IPs (A of the first 2 MX hosts). IPv4 only, max 6.
+
+    The A and MX lookups run in parallel, MX host lookups run in parallel and are cached for the whole run.
+    """
+    a_fut = ctx.lookup(("A", domain), _bl_ipv4s, domain)
+    mx_fut = ctx.lookup(("MX", domain), _bl_mx_hosts, domain)
+    out: list[dict] = []
+    seen: set[str] = set()
+
+    def _add(ip: str, role: str):
+        if ip not in seen and len(out) < 6:
+            seen.add(ip)
+            out.append({"ip": ip, "role": role})
+
+    try:
+        for ip in a_fut.result(timeout=20)[:3]:
+            _add(ip, "Website (A)")
+    except Exception:
+        pass
+    try:
+        mx_hosts = mx_fut.result(timeout=20)
+        host_futs = [(h, ctx.lookup(("A", h), _bl_ipv4s, h)) for h in mx_hosts]
+        for host, fut in host_futs:
+            try:
+                for ip in fut.result(timeout=20)[:2]:
+                    _add(ip, f"Mail server ({host})")
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return out
+
+
+# ---- Tab 19: email authentication records (SPF, DMARC, DKIM, MX) via DNS-over-HTTPS ----
+# DKIM keys live at <selector>._domainkey.<domain>; selectors can't be listed, so the common ones are tried.
+_EA_DKIM_SELECTORS = ("google", "selector1", "selector2", "default", "k1", "s1", "s2", "dkim", "mail", "smtp", "zoho", "mandrill")
+
+
+def _ea_txt(name: str) -> list[str]:
+    out = []
+    for a in _bl_doh(name, "TXT"):
+        if a.get("type") == 16:
+            # DoH returns TXT data quoted, long records split into several quoted strings.
+            out.append("".join(re.findall(r'"((?:[^"\\]|\\.)*)"', str(a.get("data", "")))) or str(a.get("data", "")).strip('"'))
+    return out
+
+
+def _ea_mx_all(domain: str) -> list[str]:
+    hosts = []
+    for a in _bl_doh(domain, "MX"):
+        if a.get("type") == 15:
+            parts = str(a.get("data", "")).split()
+            if len(parts) == 2:
+                hosts.append((int(parts[0]) if parts[0].isdigit() else 99, parts[1].rstrip(".").lower() or "."))
+    return [h for _, h in sorted(hosts)]
+
+
+def _email_auth(domain: str, ctx: "_BlRunCtx") -> dict:
+    f_txt = ctx.lookup(("ea-txt", domain), _ea_txt, domain)
+    f_dmarc = ctx.lookup(("ea-txt", f"_dmarc.{domain}"), _ea_txt, f"_dmarc.{domain}")
+    f_mx = ctx.lookup(("ea-mx", domain), _ea_mx_all, domain)
+    f_dkim = {sel: ctx.lookup(("ea-txt", f"{sel}._domainkey.{domain}"), _ea_txt, f"{sel}._domainkey.{domain}")
+              for sel in _EA_DKIM_SELECTORS}
+    out: dict = {"checked": True, "errors": []}
+
+    # SPF
+    try:
+        spf = [t for t in f_txt.result(timeout=20) if t.lower().startswith("v=spf1")]
+        if not spf:
+            out["spf"] = {"status": "missing", "record": ""}
+        elif len(spf) > 1:
+            out["spf"] = {"status": "multiple", "record": " || ".join(spf)}
+        else:
+            rec = spf[0]
+            allq = (re.search(r"\s([+~?-]?)all\b", " " + rec.lower()) or [None, None])[1]
+            weak = allq in ("+", "") and re.search(r"\sall\b|\+all\b", rec.lower())
+            out["spf"] = {"status": "weak" if weak else "ok", "record": rec,
+                          "all": {"-": "-all (strict)", "~": "~all (soft)", "?": "?all (neutral)"}.get(allq or "x", "+all (allows anyone)" if weak else "no all")}
+    except Exception as exc:
+        out["spf"] = {"status": "error", "record": ""}
+        out["errors"].append(f"SPF: {str(exc)[:80]}")
+
+    # DMARC
+    try:
+        dm = [t for t in f_dmarc.result(timeout=20) if t.lower().startswith("v=dmarc1")]
+        if not dm:
+            out["dmarc"] = {"status": "missing", "policy": "", "record": ""}
+        else:
+            rec = dm[0]
+            pol = (re.search(r"(?:^|;)\s*p\s*=\s*(\w+)", rec, re.I) or [None, ""])[1].lower()
+            out["dmarc"] = {"status": "ok" if pol in ("quarantine", "reject") else "weak" if pol == "none" else "invalid",
+                            "policy": pol or "missing p=", "record": rec}
+    except Exception as exc:
+        out["dmarc"] = {"status": "error", "policy": "", "record": ""}
+        out["errors"].append(f"DMARC: {str(exc)[:80]}")
+
+    # MX
+    try:
+        mx = f_mx.result(timeout=20)
+        if not mx:
+            out["mx"] = {"status": "missing", "hosts": []}
+        elif mx == ["."] or mx == [""]:
+            out["mx"] = {"status": "null", "hosts": []}
+        else:
+            out["mx"] = {"status": "ok", "hosts": mx[:5]}
+    except Exception as exc:
+        out["mx"] = {"status": "error", "hosts": []}
+        out["errors"].append(f"MX: {str(exc)[:80]}")
+
+    # DKIM (common selectors only)
+    found = []
+    for sel, fut in f_dkim.items():
+        try:
+            # A real key has a long base64 p= value; "p=" with nothing after it means the key is revoked.
+            if any(re.search(r"(?:^|;)\s*p=[A-Za-z0-9+/]{40,}", t.replace(" ", "")) for t in fut.result(timeout=20)):
+                found.append(sel)
+        except Exception:
+            pass
+    out["dkim"] = {"status": "ok" if found else "not_found", "selectors": found}
+
+    good = sum([out["spf"]["status"] == "ok", out["dmarc"]["status"] == "ok", out["mx"]["status"] == "ok", bool(found)])
+    issues = []
+    if out["spf"]["status"] != "ok":
+        issues.append({"missing": "No SPF", "multiple": "Multiple SPF records", "weak": "SPF allows anyone (+all)"}.get(out["spf"]["status"], "SPF lookup error"))
+    if out["dmarc"]["status"] != "ok":
+        issues.append({"missing": "No DMARC", "weak": "DMARC p=none (monitor only)", "invalid": "DMARC has no valid p="}.get(out["dmarc"]["status"], "DMARC lookup error"))
+    if out["mx"]["status"] != "ok":
+        issues.append({"missing": "No MX", "null": "Null MX (domain does not receive mail)"}.get(out["mx"]["status"], "MX lookup error"))
+    if not found:
+        issues.append("DKIM not found on common selectors")
+    out["score"] = good
+    out["grade"] = "good" if good == 4 else "partial" if good >= 2 else "poor"
+    out["issues"] = issues
+    return out
+
+
+def _bl_check_domain(domain: str, check_ips: bool, ctx: _BlRunCtx) -> dict:
+    tasks: list[tuple[dict, str, str, str]] = []  # (list, query_name, target, target_role)
+    for lst in BL_DOMAIN_LISTS:
+        tasks.append((lst, f"{domain}.{lst['zone']}", domain, "Domain"))
+    ips = _bl_collect_ips(domain, ctx) if check_ips else []
+    for ip_item in ips:
+        rev = ".".join(reversed(ip_item["ip"].split(".")))
+        for lst in BL_IP_LISTS:
+            tasks.append((lst, f"{rev}.{lst['zone']}", ip_item["ip"], ip_item["role"]))
+
+    futs = [(t, ctx.lookup(("BL", t[1]), _bl_dns_a, t[1])) for t in tasks]
+    listings, refused, errors, policy = [], [], [], []
+    for (lst, _qname, target, role), fut in futs:
+        try:
+            state, answers = fut.result(timeout=20)
+        except Exception as exc:
+            state, answers = "error", [str(exc)[:60] or "timeout"]
+        if state == "nxdomain":
+            continue
+        if state == "error":
+            errors.append({"list": lst["name"], "target": target, "error": (answers or ["lookup failed"])[0]})
+            continue
+        res_state, code, meaning = _bl_interpret(lst, answers)
+        item = {
+            "list": lst["name"], "zone": lst["zone"], "target": target, "role": role,
+            "code": code, "meaning": meaning, "delist": lst.get("delist", ""),
+        }
+        if res_state == "listed":
+            listings.append(item)
+        elif res_state == "policy":
+            policy.append(item)
+        elif res_state == "refused":
+            refused.append(item)
+        else:
+            errors.append({"list": lst["name"], "target": target, "error": meaning})
+
+    listings.sort(key=lambda x: (x["role"] != "Domain", x["list"], x["target"]))
+    if listings:
+        status = "listed"
+    elif refused or errors:
+        status = "unknown"
+    else:
+        status = "clean"
     return {
-        "ok": True,
-        "total": len(results),
-        "passed": passed_count,
-        "failed": len(results) - passed_count,
-        "users_total": len(all_users_flat),
-        "users_succeeded": u_succeeded,
-        "users_failed": u_failed,
-        "duplicates_prevented": total_duplicates_prevented,
-        "results": results,
+        "checked": True,
+        "status": status,
+        "listed_count": len(listings),
+        "listings": listings,
+        "refused": refused,
+        "policy": policy,
+        "errors": errors[:10],
+        "ips": ips,
+        "lists_checked": len(tasks),
     }
+
+
+def _rdap_base_for(domain: str) -> str:
+    with _RDAP_LOCK:
+        if not _RDAP_BOOTSTRAP["map"] or time.time() - _RDAP_BOOTSTRAP["loaded_at"] > 86400:
+            try:
+                j = _BL_HTTP.get("https://data.iana.org/rdap/dns.json", timeout=15).json()
+                mp = {}
+                for svc in j.get("services") or []:
+                    if len(svc) >= 2 and svc[1]:
+                        for tld in svc[0]:
+                            mp[str(tld).lower()] = str(svc[1][0])
+                if mp:
+                    _RDAP_BOOTSTRAP["map"] = mp
+                    _RDAP_BOOTSTRAP["loaded_at"] = time.time()
+            except Exception:
+                pass
+        mp = _RDAP_BOOTSTRAP["map"]
+    labels = domain.split(".")
+    for i in range(1, len(labels)):
+        base = mp.get(".".join(labels[i:]))
+        if base:
+            return base
+    return ""
+
+
+def _age_parse_date(raw: str) -> Optional[datetime]:
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    s = re.sub(r"\s*\((?:UTC|GMT)[^)]*\)\s*$", "", s)
+    s = s.replace("Z", "+00:00") if s.endswith("Z") else s
+    try:
+        dt = datetime.fromisoformat(s.replace(" ", "T", 1) if re.match(r"^\d{4}-\d{2}-\d{2} \d", s) else s)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d", "%Y.%m.%d", "%Y/%m/%d", "%d-%b-%Y", "%d.%m.%Y", "%d/%m/%Y", "%Y%m%d",
+                "%d-%B-%Y", "%b %d %Y", "%a %b %d %H:%M:%S %Z %Y", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return datetime.strptime(s.split(" UTC")[0].strip(), fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    m = re.search(r"(\d{4})-(\d{2})-(\d{2})", s)
+    if m:
+        try:
+            return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), tzinfo=timezone.utc)
+        except ValueError:
+            return None
+    return None
+
+
+def _age_text(created: datetime, now: datetime) -> str:
+    y = now.year - created.year
+    mth = now.month - created.month
+    d = now.day - created.day
+    if d < 0:
+        mth -= 1
+        prev_month_last = (now.replace(day=1) - timedelta(days=1)).day
+        d += prev_month_last
+    if mth < 0:
+        y -= 1
+        mth += 12
+    parts = []
+    if y:
+        parts.append(f"{y} yr{'s' if y != 1 else ''}")
+    if mth:
+        parts.append(f"{mth} mo")
+    if d or not parts:
+        parts.append(f"{d} day{'s' if d != 1 else ''}")
+    return " ".join(parts)
+
+
+def _whois_query(server: str, query: str) -> str:
+    with _bl_socket.create_connection((server, 43), timeout=10) as s:
+        s.sendall((query + "\r\n").encode())
+        chunks = []
+        while True:
+            buf = s.recv(4096)
+            if not buf:
+                break
+            chunks.append(buf)
+            if sum(len(c) for c in chunks) > 200_000:
+                break
+    return b"".join(chunks).decode("utf-8", errors="replace")
+
+
+# Verisign's thin WHOIS answers .com/.net far faster than its RDAP service (about 70 lookups/s vs about 5/s),
+# so these TLDs try WHOIS first and fall back to RDAP.
+_FAST_WHOIS_TLDS = {"com": "whois.verisign-grs.com", "net": "whois.verisign-grs.com"}
+_WHOIS_SERVER_CACHE: dict = {}
+
+
+def _whois_server_for(tld: str) -> str:
+    tld = tld.lower()
+    if tld in _FAST_WHOIS_TLDS:
+        return _FAST_WHOIS_TLDS[tld]
+    with _RDAP_LOCK:
+        if tld in _WHOIS_SERVER_CACHE:
+            return _WHOIS_SERVER_CACHE[tld]
+    iana = _whois_query("whois.iana.org", tld)
+    m = re.search(r"(?im)^\s*(?:whois|refer):\s*(\S+)", iana)
+    server = m.group(1).strip() if m else ""
+    with _RDAP_LOCK:
+        _WHOIS_SERVER_CACHE[tld] = server
+    return server
+
+
+def _age_via_whois(domain: str) -> dict:
+    tld = domain.rsplit(".", 1)[-1]
+    server = _whois_server_for(tld)
+    if not server:
+        return {"status": "error", "error": "No WHOIS server for this TLD"}
+    # Verisign needs the "domain " prefix, otherwise it also matches name-server records.
+    txt = _whois_query(server, ("domain " + domain) if server == "whois.verisign-grs.com" else domain)
+    if re.search(r"(?i)no match|not found|no data found|no entries found|status:\s*free|is available", txt):
+        return {"status": "not_found", "error": "Not registered (WHOIS: no match)"}
+
+    def _grab(patterns: str) -> Optional[datetime]:
+        mm = re.search(rf"(?im)^\s*(?:{patterns})\s*[:.]+\s*(.+?)\s*$", txt)
+        return _age_parse_date(mm.group(1)) if mm else None
+
+    def _grab_bracket(keys: str) -> Optional[datetime]:
+        # JPRS (.jp) style: "[Created on]   2001/02/16" or "[登録年月日]   2001/02/16"
+        mm = re.search(rf"\[(?:{keys})\]\s+(\S+)", txt)
+        return _age_parse_date(mm.group(1)) if mm else None
+
+    created = _grab(r"creation date|created on|created|registered on|registration time|registration date|domain registration date|registered|domain create date") \
+        or _grab_bracket(r"Registered Date|Created on|登録年月日")
+    expires = _grab(r"registry expiry date|expiry date|expiration date|expires on|expires|paid-till|renewal date|registrar registration expiration date") \
+        or _grab_bracket(r"Expires on|有効期限") \
+        or _age_parse_date((re.search(r"\[(?:State|状態)\]\s+\S+\s+\((\d{4}/\d{2}/\d{2})\)", txt) or [None, ""])[1])
+    reg_m = re.search(r"(?im)^\s*registrar(?: name)?\s*:\s*(.+?)\s*$", txt)
+    if not created:
+        return {"status": "error", "error": "This registry does not publish the creation date (e.g. .de / DENIC)"}
+    return {"status": "ok", "created": created, "expires": expires,
+            "registrar": (reg_m.group(1) if reg_m else ""), "source": f"WHOIS ({server})"}
+
+
+def _age_via_rdap(domain: str) -> dict:
+    base = _rdap_base_for(domain)
+    if not base:
+        return {"status": "no_rdap"}
+    url = base.rstrip("/") + "/domain/" + urllib.parse.quote(domain)
+    host = urlparse(base).netloc
+    with _RDAP_LOCK:
+        sem = _RDAP_HOST_SEMS.setdefault(host, threading.BoundedSemaphore(_RDAP_PER_HOST))
+    r = None
+    for attempt in range(3):
+        with sem:
+            r = _BL_HTTP.get(url, headers={"accept": "application/rdap+json"}, timeout=15)
+        if r.status_code != 429:
+            break
+        # Registry rate limit: back off (honour Retry-After when it is small) and try again.
+        try:
+            wait = min(8.0, float(r.headers.get("Retry-After") or 0)) or (1.5 * (attempt + 1))
+        except ValueError:
+            wait = 1.5 * (attempt + 1)
+        time.sleep(wait)
+    if r.status_code == 404:
+        return {"status": "not_found", "error": "Not registered (RDAP 404)"}
+    if r.status_code == 429:
+        return {"status": "error", "error": "RDAP rate limited (HTTP 429), retry later"}
+    if not r.ok:
+        return {"status": "error", "error": f"RDAP HTTP {r.status_code}"}
+    j = r.json()
+    ev = {str(e.get("eventAction", "")).lower(): e.get("eventDate") for e in (j.get("events") or []) if isinstance(e, dict)}
+    created = _age_parse_date(ev.get("registration") or "")
+    expires = _age_parse_date(ev.get("expiration") or "")
+    registrar = ""
+    for ent in j.get("entities") or []:
+        if "registrar" in (ent.get("roles") or []):
+            for row in ((ent.get("vcardArray") or [None, []])[1] or []):
+                if isinstance(row, list) and len(row) >= 4 and row[0] == "fn":
+                    registrar = str(row[3])
+            break
+    if not created:
+        return {"status": "no_created", "expires": expires, "registrar": registrar}
+    return {"status": "ok", "created": created, "expires": expires, "registrar": registrar,
+            "source": "RDAP (" + urlparse(base).netloc + ")"}
+
+
+def _domain_age(domain: str) -> dict:
+    now = datetime.now(timezone.utc)
+    res: dict = {}
+    fast_done = False
+    if domain.rsplit(".", 1)[-1] in _FAST_WHOIS_TLDS:
+        try:
+            w = _age_via_whois(domain)
+            if w.get("status") in ("ok", "not_found"):
+                res, fast_done = w, True
+        except Exception:
+            pass
+    if not fast_done:
+        try:
+            res = _age_via_rdap(domain)
+        except Exception as exc:
+            res = {"status": "error", "error": f"RDAP: {str(exc)[:80]}"}
+    if not fast_done and res.get("status") in ("no_rdap", "no_created", "error"):
+        try:
+            w = _age_via_whois(domain)
+            if w.get("status") in ("ok", "not_found") or res.get("status") == "no_rdap":
+                if w.get("status") == "ok" and not w.get("registrar") and res.get("registrar"):
+                    w["registrar"] = res["registrar"]
+                res = w
+        except Exception as exc:
+            if res.get("status") == "no_rdap":
+                res = {"status": "error", "error": f"WHOIS: {str(exc)[:80]}"}
+    if res.get("status") != "ok":
+        return {"checked": True, "status": "not_found" if res.get("status") == "not_found" else "error",
+                "error": res.get("error") or "Creation date not published by this registry"}
+    created, expires = res["created"], res.get("expires")
+    return {
+        "checked": True,
+        "status": "ok",
+        "created": created.date().isoformat(),
+        "age_days": max(0, (now - created).days),
+        "age_text": _age_text(created, now),
+        "expires": expires.date().isoformat() if expires else "",
+        "expires_in_days": (expires - now).days if expires else None,
+        "registrar": res.get("registrar", ""),
+        "source": res.get("source", ""),
+    }
+
+
+@app.post("/api/bulk-blocklist-age")
+async def bulk_blocklist_age(request: Request):
+    try:
+        data = await request.json()
+    except Exception:
+        data = dict(await request.form())
+    if not isinstance(data, dict):
+        return JSONResponse({"ok": False, "error": "Invalid request."}, status_code=400)
+
+    mode = str(data.get("mode") or "both").lower()
+    do_bl = mode in ("both", "blocklist")
+    do_age = mode in ("both", "age")
+    check_ips = str(data.get("check_ips", "true")).lower() != "false"
+    do_email = str(data.get("check_email", "false")).lower() == "true"
+    stream = str(data.get("stream", "false")).lower() == "true"
+    try:
+        concurrency = max(1, min(int(data.get("concurrency") or 20), 50))
+    except (TypeError, ValueError):
+        concurrency = 20
+
+    seen, domains = set(), []
+    for line in str(data.get("domains_text") or "").replace(",", "\n").replace(";", "\n").splitlines():
+        root, _ = extract_root_and_sub(line)
+        if root and "." in root and re.fullmatch(r"[a-z0-9.-]+", root) and root not in seen:
+            seen.add(root)
+            domains.append(root)
+    if not domains:
+        return JSONResponse({"ok": False, "error": "No valid domains provided."}, status_code=400)
+    if len(domains) > 5000:
+        return JSONResponse({"ok": False, "error": "Max 5000 domains per run."}, status_code=400)
+
+    lists_meta = {
+        "domain": [{"name": l["name"], "zone": l["zone"]} for l in BL_DOMAIN_LISTS],
+        "ip": [{"name": l["name"], "zone": l["zone"]} for l in BL_IP_LISTS],
+    }
+
+    def _summary(results: list[dict]) -> dict:
+        warn = ""
+        if any(r.get("bl", {}).get("refused") for r in results):
+            warn = (
+                "Some blocklists refused the query (usually because this PC/server uses a public DNS resolver "
+                "such as 8.8.8.8 / 1.1.1.1). Those lists show as 'Unknown', not 'Clean'. Use your ISP or a local "
+                "resolver (or a Spamhaus DQS key) for full results."
+            )
+        return {
+            "ok": True,
+            "mode": mode,
+            "total": len(results),
+            "listed": sum(1 for r in results if r.get("bl", {}).get("status") == "listed"),
+            "clean": sum(1 for r in results if r.get("bl", {}).get("status") == "clean"),
+            "unknown": sum(1 for r in results if r.get("bl", {}).get("status") == "unknown"),
+            "age_found": sum(1 for r in results if r.get("age", {}).get("status") == "ok"),
+            "email_issues": sum(1 for r in results if r.get("email") and r["email"].get("grade") != "good"),
+            "resolver_warning": warn,
+            "lists": lists_meta,
+        }
+
+    def _age_safe(dom: str) -> dict:
+        try:
+            return _domain_age(dom)
+        except Exception as exc:
+            return {"checked": True, "status": "error", "error": str(exc)[:120]}
+
+    def _iter_rows():
+        """Yields (idx, row) as each domain finishes. Blocklist and age for a domain run in parallel."""
+        ctx = _BlRunCtx(dns_workers=min(96, max(32, concurrency * 4)))
+        age_pool = ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="bl-age") if do_age else None
+        dom_pool = ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="bl-dom")
+
+        def _one(idx: int, dom: str) -> tuple[int, dict]:
+            row: dict = {"domain": dom, "idx": idx}
+            age_fut = age_pool.submit(_age_safe, dom) if age_pool else None
+            if do_bl:
+                try:
+                    row["bl"] = _bl_check_domain(dom, check_ips, ctx)
+                except Exception as exc:
+                    row["bl"] = {"checked": True, "status": "unknown", "listings": [], "refused": [], "lists_checked": 0,
+                                 "errors": [{"list": "-", "target": dom, "error": str(exc)[:120]}], "ips": [], "listed_count": 0}
+            if do_email:
+                try:
+                    row["email"] = _email_auth(dom, ctx)
+                except Exception as exc:
+                    row["email"] = {"checked": True, "grade": "error", "issues": [f"Lookup failed: {str(exc)[:80]}"], "errors": [str(exc)[:120]]}
+            if age_fut:
+                try:
+                    row["age"] = age_fut.result(timeout=90)
+                except Exception as exc:
+                    row["age"] = {"checked": True, "status": "error", "error": f"Timed out: {str(exc)[:80]}"}
+            return idx, row
+
+        try:
+            futs = [dom_pool.submit(_one, i, d) for i, d in enumerate(domains)]
+            for fut in as_completed(futs):
+                yield fut.result()
+        finally:
+            dom_pool.shutdown(wait=False, cancel_futures=True)
+            if age_pool:
+                age_pool.shutdown(wait=False, cancel_futures=True)
+            ctx.close()
+
+    if stream:
+        def _ndjson():
+            started = time.time()
+            yield json.dumps({"type": "start", "total": len(domains), "mode": mode, "lists": lists_meta}) + "\n"
+            results: list[dict] = []
+            for _idx, row in _iter_rows():
+                results.append(row)
+                yield json.dumps({"type": "row", "done": len(results), "total": len(domains), "row": row}) + "\n"
+            summ = _summary(results)
+            summ.update({"type": "done", "elapsed_sec": round(time.time() - started, 1)})
+            yield json.dumps(summ) + "\n"
+
+        return StreamingResponse(_ndjson(), media_type="application/x-ndjson",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    def _run_all() -> list[dict]:
+        rows = sorted(_iter_rows(), key=lambda t: t[0])
+        return [r for _, r in rows]
+
+    results = await asyncio.to_thread(_run_all)
+    out = _summary(results)
+    out["results"] = results
+    return out
+
+
+# =============================================================================
+# Tab 19: read each domain's homepage (title, description, headings, text) so the
+# browser can work out the industry vertical when the domain name has no keyword.
+# =============================================================================
+import urllib3 as _vs_urllib3
+from html.parser import HTMLParser as _VsHTMLParser
+
+_vs_urllib3.disable_warnings(_vs_urllib3.exceptions.InsecureRequestWarning)
+_VS_HTTP = _bl_make_http()
+_VS_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+    "Accept-Language": "en-US,en;q=0.8",
+}
+_VS_MAX_BYTES = 400_000
+_VS_BLOCKED_RE = re.compile(
+    r"^(access denied|bot or not\??|just a moment\.*|attention required!?.*|error: the request could not be satisfied|"
+    r"403 forbidden|forbidden|request rejected|are you a robot\??|security check.*|pardon our interruption|"
+    r"verify you are human|captcha|ddos-guard|blocked)$",
+    re.I,
+)
+_VS_PARKED_RE = re.compile(
+    r"(this domain (name )?(is|may be) for sale|buy this domain|domain (is )?parked|parked (free|domain)|"
+    r"make an offer on this domain|domain for sale|is available for purchase|sedoparking|parkingcrew|"
+    r"bodis\.com|dan\.com|afternic|hugedomains|related searches|this webpage was generated by the domain owner)",
+    re.I,
+)
+
+
+class _VsPageParser(_VsHTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.title, self.heads, self.text, self.meta = [], [], [], {}
+        self._skip = 0
+        self._in = None
+        self._len = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style", "noscript", "svg", "template"):
+            self._skip += 1
+        elif tag in ("title", "h1", "h2"):
+            self._in = tag
+        elif tag == "meta":
+            a = {k.lower(): (v or "") for k, v in attrs}
+            key = (a.get("name") or a.get("property") or "").lower()
+            if key in ("description", "keywords", "og:title", "og:description", "og:site_name") and a.get("content"):
+                self.meta[key] = a["content"][:500]
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style", "noscript", "svg", "template"):
+            self._skip = max(0, self._skip - 1)
+        elif tag == self._in:
+            self._in = None
+
+    def handle_data(self, data):
+        if self._skip:
+            return
+        t = " ".join(data.split())
+        if not t:
+            return
+        if self._in == "title":
+            self.title.append(t)
+        elif self._in in ("h1", "h2") and len(self.heads) < 12:
+            self.heads.append(t[:150])
+        if self._len < 5000:
+            self.text.append(t)
+            self._len += len(t) + 1
+
+
+def _vs_fetch_site(domain: str) -> dict:
+    out = {"domain": domain, "ok": False}
+    last_err = ""
+    for url in (f"https://{domain}/", f"https://www.{domain}/", f"http://{domain}/"):
+        for verify in (True, False):
+            try:
+                resp = _VS_HTTP.get(url, headers=_VS_HEADERS, timeout=(5, 8), allow_redirects=True,
+                                    stream=True, verify=verify)
+                try:
+                    ctype = (resp.headers.get("content-type") or "").lower()
+                    if "html" not in ctype and "text" not in ctype and ctype:
+                        last_err = f"Not a web page ({ctype.split(';')[0]})"
+                        break
+                    raw = b""
+                    for chunk in resp.iter_content(32768):
+                        raw += chunk
+                        if len(raw) >= _VS_MAX_BYTES:
+                            break
+                finally:
+                    resp.close()
+                enc = resp.encoding if resp.encoding and resp.encoding.lower() != "iso-8859-1" else "utf-8"
+                page = raw.decode(enc, errors="replace")
+                p = _VsPageParser()
+                try:
+                    p.feed(page)
+                except Exception:
+                    pass
+                body = " ".join(p.text)
+                title = " ".join(p.title).strip()
+                if resp.status_code in (401, 403, 429, 503) and len(body) < 2500 or _VS_BLOCKED_RE.match(title):
+                    out.update({"status": resp.status_code, "title": title[:300], "blocked": True,
+                                "error": f"Website blocks automated reading (HTTP {resp.status_code}{', ' + title[:60] if title else ''})"})
+                    return out
+                out.update({
+                    "ok": True,
+                    "status": resp.status_code,
+                    "final_url": resp.url,
+                    "title": " ".join(p.title)[:300],
+                    "description": p.meta.get("description") or p.meta.get("og:description") or "",
+                    "keywords": p.meta.get("keywords", ""),
+                    "site_name": p.meta.get("og:site_name") or p.meta.get("og:title") or "",
+                    "headings": p.heads,
+                    "text": body[:5000],
+                    "parked": bool(_VS_PARKED_RE.search(" ".join(p.title) + " " + body[:3000] + " " + resp.url)),
+                })
+                return out
+            except requests.exceptions.SSLError as exc:
+                last_err = f"SSL error: {str(exc)[:120]}"
+                continue  # retry the same URL without certificate checks (read-only)
+            except requests.exceptions.RequestException as exc:
+                name = type(exc).__name__
+                last_err = {"ConnectTimeout": "Timed out", "ReadTimeout": "Timed out",
+                            "ConnectionError": "Site not reachable"}.get(name, f"{name}: {str(exc)[:120]}")
+                break
+    out["error"] = last_err or "Site not reachable"
+    return out
+
+
+@app.post("/api/domain-site-text")
+async def domain_site_text(request: Request):
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Invalid request."}, status_code=400)
+    raw = data.get("domains") if isinstance(data, dict) else None
+    if not isinstance(raw, list):
+        return JSONResponse({"ok": False, "error": "Send {\"domains\": [...]}"}, status_code=400)
+    seen, domains = set(), []
+    for item in raw:
+        root, _ = extract_root_and_sub(str(item or ""))
+        if root and "." in root and re.fullmatch(r"[a-z0-9.-]+", root) and root not in seen:
+            seen.add(root)
+            domains.append(root)
+    if not domains:
+        return JSONResponse({"ok": False, "error": "No valid domains."}, status_code=400)
+    if len(domains) > 200:
+        return JSONResponse({"ok": False, "error": "Max 200 domains per request."}, status_code=400)
+
+    def _run() -> list[dict]:
+        with ThreadPoolExecutor(max_workers=min(24, len(domains)), thread_name_prefix="vs-site") as pool:
+            return list(pool.map(_vs_fetch_site, domains))
+
+    return {"ok": True, "results": await asyncio.to_thread(_run)}

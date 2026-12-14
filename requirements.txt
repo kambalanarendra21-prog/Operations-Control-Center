@@ -5,3 +5,4 @@ jinja2
 python-multipart
 boto3
 openai
+anthropic>=2.19
