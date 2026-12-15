@@ -3554,38 +3554,37 @@
     <!-- TAB 17: AWS SES REPORTS DOWNLOAD & MANAGEMENT                         -->
     <!-- ===================================================================== -->
     <section id="panel-sesreports" class="tab-panel hidden w-full max-w-none space-y-5">
-      <!-- Saved & Multi-Select AWS SES Accounts Card -->
+      <!-- AWS SES Accounts (Add & Multi-Select for Live VDM Sync) -->
       <div class="bg-slate-900 border border-amber-500/35 rounded-2xl p-5 shadow-lg space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
-          <div>
-            <span class="text-xs font-bold uppercase tracking-wider text-amber-400">📨 AWS SES Accounts (Add &amp; Multi-Select for Live AWS Sync &amp; Report Download)</span>
-            <p class="text-[11px] text-slate-400 mt-0.5">Uses saved AWS SES IAM accounts (shared with Tab 11) to sync Send Statistics, SESv2 VDM/CloudWatch Metrics, Suppression List, Identities/Quota &amp; optional S3 Event Logs.</p>
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+          <div class="min-w-0 flex-1">
+            <span class="text-xs font-bold uppercase tracking-wider text-amber-400">📨 AWS SES Accounts (VDM Multi-Account Connection)</span>
+            <p class="text-[11px] text-slate-400 mt-0.5">Select or add AWS SES IAM accounts (shared with Tab 11) to pull Virtual Deliverability Manager metrics, dimensions &amp; message insights.</p>
           </div>
-          <div class="flex flex-wrap items-center gap-2 text-[11px]">
-            <button type="button" onclick="toggleSesGuideBook(true)" class="px-2.5 py-1 rounded-lg bg-indigo-500/20 border border-indigo-500/40 hover:bg-indigo-500/30 text-indigo-300 font-bold">📖 Guide Book &amp; Key Setup</button>
-            <button type="button" onclick="selectAllSesAccounts(true)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold">Select All</button>
-            <button type="button" onclick="selectAllSesAccounts(false)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold">Clear Selection</button>
+          <div class="flex flex-wrap items-center gap-2 text-[11px] shrink-0">
+            <button type="button" onclick="selectAllSesAccounts(true)" class="h-8 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold whitespace-nowrap">Select All</button>
+            <button type="button" onclick="selectAllSesAccounts(false)" class="h-8 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold whitespace-nowrap">Clear Selection</button>
           </div>
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
-          <div class="space-y-1.5">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+          <div class="lg:col-span-2 space-y-1.5 min-w-0">
             <label for="sesRepAccLabel" class="block h-4 leading-4 truncate text-[10px] font-bold uppercase tracking-wider text-slate-400">Account Label</label>
-            <input type="text" id="sesRepAccLabel" placeholder="e.g. Abdul_SES_1" class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs text-slate-100" />
+            <input type="text" id="sesRepAccLabel" placeholder="e.g. Finsecureplans" class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs text-slate-100" />
           </div>
-          <div class="space-y-1.5">
-            <label for="sesRepAccOrigId" class="block h-4 leading-4 truncate text-[10px] font-bold uppercase tracking-wider text-slate-400">Original Account Name (Opt.)</label>
-            <input type="text" id="sesRepAccOrigId" placeholder="e.g. Futureautomateai or Auto" class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs font-mono text-slate-100" />
+          <div class="lg:col-span-2 space-y-1.5 min-w-0">
+            <label for="sesRepAccOrigId" class="block h-4 leading-4 truncate text-[10px] font-bold uppercase tracking-wider text-slate-400" title="Original AWS Account Name or Alias (Optional)">Orig. Account Name (Opt.)</label>
+            <input type="text" id="sesRepAccOrigId" placeholder="Optional alias" class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs font-mono text-slate-100" />
           </div>
-          <div class="space-y-1.5">
+          <div class="lg:col-span-2 space-y-1.5 min-w-0">
             <label for="sesRepAccKey" class="block h-4 leading-4 truncate text-[10px] font-bold uppercase tracking-wider text-slate-400">AWS Access Key ID</label>
             <input type="password" id="sesRepAccKey" placeholder="AKIA..." class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs font-mono text-slate-100" />
           </div>
-          <div class="space-y-1.5">
+          <div class="lg:col-span-2 space-y-1.5 min-w-0">
             <label for="sesRepAccSecret" class="block h-4 leading-4 truncate text-[10px] font-bold uppercase tracking-wider text-slate-400">AWS Secret Key</label>
             <input type="password" id="sesRepAccSecret" placeholder="Secret Access Key" class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs font-mono text-slate-100" />
           </div>
-          <div class="space-y-1.5">
+          <div class="lg:col-span-2 space-y-1.5 min-w-0">
             <label for="sesRepAccRegion" class="block h-4 leading-4 truncate text-[10px] font-bold uppercase tracking-wider text-slate-400">AWS SES Region</label>
             <select id="sesRepAccRegion" class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2 text-xs font-mono text-slate-100">
               <option value="us-east-1" selected>us-east-1 (N. Virginia)</option>
@@ -3620,512 +3619,197 @@
               <option value="af-south-1">af-south-1 (Cape Town)</option>
             </select>
           </div>
-          <button type="button" onclick="saveSesReportsAccount()" class="keep-white w-full h-9 bg-amber-600 hover:bg-amber-500 text-white font-bold rounded-lg text-xs whitespace-nowrap">+ Add Account</button>
+          <div class="sm:col-span-2 lg:col-span-2 min-w-0">
+            <button type="button" onclick="saveSesReportsAccount()" class="keep-white w-full h-9 px-3 bg-amber-600 hover:bg-amber-500 text-white font-bold rounded-lg text-xs flex items-center justify-center gap-1 whitespace-nowrap">+ Add Account</button>
+          </div>
         </div>
         <div id="sesRepAccSaveMsg" class="hidden text-[11px] font-mono text-emerald-300"></div>
 
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
-          <div class="lg:col-span-5 space-y-1.5 relative" id="sesRepAccDropdownWrap">
-            <label class="block h-4 leading-4 truncate text-[10px] font-bold uppercase tracking-wider text-amber-400">Select AWS SES Accounts (Multi-Select Dropdown)</label>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+          <div class="sm:col-span-2 lg:col-span-7 space-y-1.5 min-w-0 relative" id="sesRepAccDropdownWrap">
+            <label class="block h-4 leading-4 truncate text-[10px] font-bold uppercase tracking-wider text-amber-400">Select AWS SES Accounts</label>
             <button type="button" id="sesRepAccDropdownBtn" onclick="toggleSesAccountDropdown(event)" class="w-full h-9 px-3 rounded-lg bg-slate-950 border border-slate-700 hover:border-amber-500/60 flex items-center justify-between gap-2 text-xs text-slate-100">
               <span id="sesRepAccDropdownLabel" class="truncate font-semibold">Select AWS SES Accounts...</span>
               <span class="text-slate-400 shrink-0">▾</span>
             </button>
             <div id="sesRepAccDropdownMenu" class="hidden absolute left-0 right-0 top-full mt-1 z-40 rounded-xl bg-slate-900 border border-amber-500/40 shadow-2xl p-2.5 space-y-2">
               <div class="flex items-center gap-2">
-                <input type="text" id="sesRepAccSearchInput" oninput="filterSesAccountDropdown()" placeholder="Search accounts..." class="flex-1 h-8 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs text-slate-100" />
+                <input type="text" id="sesRepAccSearchInput" oninput="filterSesAccountDropdown()" placeholder="Search accounts..." class="flex-1 min-w-0 h-8 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs text-slate-100" />
                 <button type="button" onclick="selectAllSesAccounts(true)" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 text-[11px] font-semibold">All</button>
                 <button type="button" onclick="selectAllSesAccounts(false)" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-semibold">None</button>
               </div>
               <div id="sesRepMultiAccountList" class="max-h-56 overflow-y-auto space-y-1 text-xs"></div>
             </div>
           </div>
-          <div class="lg:col-span-3 space-y-1.5">
-            <label for="sesRepAccS3Bucket" class="block h-4 leading-4 truncate text-[10px] font-bold uppercase tracking-wider text-slate-400">Optional: S3 Bucket for Raw SES Event JSON</label>
-            <input type="text" id="sesRepAccS3Bucket" placeholder="Firehose/SNS S3 bucket name" class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs font-mono text-slate-200" />
+          <div class="lg:col-span-3 space-y-1.5 min-w-0">
+            <label for="sesRepRegionFilter" class="block h-4 leading-4 truncate text-[10px] font-bold uppercase tracking-wider text-slate-400">Region Scope</label>
+            <input type="text" id="sesRepRegionFilter" oninput="debouncedLoadSesReports()" placeholder="all or us-east-2" value="all" class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-3 text-xs font-mono text-slate-100" />
           </div>
-          <div class="lg:col-span-2 space-y-1.5">
-            <label for="sesRepAccS3Prefix" class="block h-4 leading-4 truncate text-[10px] font-bold uppercase tracking-wider text-slate-400">S3 Prefix (Opt.)</label>
-            <input type="text" id="sesRepAccS3Prefix" placeholder="ses-events/" class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs font-mono text-slate-200" />
-          </div>
-          <div class="lg:col-span-2">
-            <button type="button" onclick="syncAwsSesNow()" id="btnSesSyncAws" class="keep-white w-full h-9 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold whitespace-nowrap">🔄 Sync AWS SES</button>
+          <div class="sm:col-span-2 lg:col-span-2 min-w-0">
+            <button type="button" onclick="syncAwsSesNow()" id="btnSesSyncAws" class="keep-white w-full h-9 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap">🔄 Sync VDM Data</button>
           </div>
         </div>
 
-        <!-- Live AWS SES Account Quota, Identities & Config Sets Summary -->
         <div id="sesRepAwsSyncBox" class="hidden rounded-xl p-3.5 bg-slate-950 border border-sky-500/35 space-y-2 text-xs"></div>
       </div>
 
-      <!-- Main Reports, Custom Range, Auto-Generation & Email Card -->
+      <!-- Virtual Deliverability Manager Dashboard -->
       <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-5">
-        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
-          <div class="min-w-0">
-            <h3 class="text-base font-bold text-orange-400">📊 17. AWS SES Reports Download &amp; Management</h3>
-            <p class="text-xs text-slate-400 mt-0.5">Download Real-Time 21-Column AWS SES Message Insights CSV (VDM Export), Send Statistics, Suppression Lists, Verified Identities &amp; Event CSV/ZIP reports.</p>
+        <div class="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800 pb-4">
+          <div class="min-w-0 flex-1">
+            <h3 class="text-lg font-extrabold text-slate-100 tracking-tight">Virtual Deliverability Manager dashboard</h3>
+            <p id="sesVdmRegionSummary" class="text-xs text-slate-400 mt-0.5">Full account overview • View overall performance and break it down by Accounts, ISP, Sending identities, Configuration sets, Tenants &amp; Messages.</p>
           </div>
-          <div class="flex items-center gap-2 shrink-0">
-            <button type="button" onclick="toggleSesGuideBook()" class="px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-500/40 hover:bg-indigo-500/30 text-indigo-300 text-[11px] font-bold">📖 Guide Book</button>
-            <span id="sesRepStatusBadge" class="font-mono text-[11px] font-bold px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300">Ready • Real-Time 21-Col AWS SES Export</span>
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <span id="sesRepStatusBadge" class="font-mono text-[11px] font-bold px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 whitespace-nowrap">Ready • AWS SES VDM</span>
+          </div>
+        </div>
+
+        <!-- Date Range Row (Exact Quick Date Filters + From / To Date) -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+          <div class="sm:col-span-2 lg:col-span-6 space-y-1.5 min-w-0">
+            <span class="block h-4 leading-4 truncate text-[11px] font-bold uppercase tracking-wider text-slate-400">Date range</span>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+              <button type="button" data-ses-range="today" onclick="applySesQuickRange('today')" class="ses-range-btn h-9 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-100 flex items-center justify-center whitespace-nowrap">Today</button>
+              <button type="button" data-ses-range="yesterday" onclick="applySesQuickRange('yesterday')" class="ses-range-btn h-9 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-100 flex items-center justify-center whitespace-nowrap">Yesterday</button>
+              <button type="button" data-ses-range="7d" onclick="applySesQuickRange('7d')" class="ses-range-btn h-9 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-100 flex items-center justify-center whitespace-nowrap">Last 7 Days</button>
+              <button type="button" data-ses-range="30d" onclick="applySesQuickRange('30d')" class="ses-range-btn h-9 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-100 flex items-center justify-center whitespace-nowrap">Last 30 Days</button>
+            </div>
+          </div>
+          <div class="lg:col-span-3 space-y-1.5 min-w-0">
+            <label for="sesRepStartDate" class="block h-4 leading-4 truncate text-[11px] font-bold uppercase tracking-wider text-slate-400">From Date</label>
+            <input type="date" id="sesRepStartDate" onchange="clearActiveSesRangeHighlight(); loadSesReports(true)" class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-2.5 text-xs font-mono text-slate-100" />
+          </div>
+          <div class="lg:col-span-3 space-y-1.5 min-w-0">
+            <label for="sesRepEndDate" class="block h-4 leading-4 truncate text-[11px] font-bold uppercase tracking-wider text-slate-400">To Date</label>
+            <input type="date" id="sesRepEndDate" onchange="clearActiveSesRangeHighlight(); loadSesReports(true)" class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-2.5 text-xs font-mono text-slate-100" />
           </div>
         </div>
 
         <div id="sesRepErrorBanner" class="hidden rounded-xl p-3 bg-rose-500/15 border border-rose-500/40 text-xs font-mono text-rose-300"></div>
 
-        <!-- Summary Dashboard (Total Sent, Delivered, Bounced, Complaints + Extended SES Metrics) -->
-        <div class="space-y-2">
-          <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div class="rounded-xl p-4 bg-slate-950 border border-sky-500/35">
-              <div class="text-[11px] font-bold uppercase tracking-wider text-sky-400">Total Sent</div>
-              <div id="sesStatSent" class="text-2xl font-extrabold font-mono text-slate-100 mt-1">0</div>
+        <!-- 3 Overview KPI Cards (Total send volume, Open rate, Click rate) -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div class="rounded-xl p-4 bg-slate-950 border border-slate-800 hover:border-sky-500/40 transition flex flex-col justify-between min-w-0">
+            <div class="flex items-start justify-between gap-2">
+              <div class="text-xs font-bold text-slate-200">Total send volume</div>
+              <span id="sesVdmDateRangePill" class="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-400 whitespace-nowrap">Today</span>
             </div>
-            <div class="rounded-xl p-4 bg-slate-950 border border-emerald-500/35">
-              <div class="text-[11px] font-bold uppercase tracking-wider text-emerald-400">Delivered</div>
-              <div id="sesStatDelivered" class="text-2xl font-extrabold font-mono text-emerald-400 mt-1">0</div>
+            <div class="my-4 flex items-center justify-between gap-3">
+              <div class="w-14 h-14 rounded-xl bg-sky-500/10 border border-sky-500/25 flex items-center justify-center shrink-0">
+                <svg class="w-8 h-8 text-sky-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="6" width="14" height="10" rx="2"></rect>
+                  <path d="M3 8l7 5 7-5"></path>
+                  <path d="M19 5h2M19 10h3M18 15h2"></path>
+                </svg>
+              </div>
+              <div class="text-right min-w-0">
+                <div id="sesVdmTotalSend" class="text-3xl font-extrabold font-mono tabular-nums text-slate-100 truncate">0</div>
+                <div id="sesVdmTotalSendDelta" class="text-[11px] font-semibold font-mono text-slate-400 mt-1">Previous period: 0</div>
+              </div>
             </div>
-            <div class="rounded-xl p-4 bg-slate-950 border border-amber-500/35">
-              <div class="text-[11px] font-bold uppercase tracking-wider text-amber-400">Bounced</div>
-              <div id="sesStatBounced" class="text-2xl font-extrabold font-mono text-amber-300 mt-1">0</div>
-            </div>
-            <div class="rounded-xl p-4 bg-slate-950 border border-rose-500/35">
-              <div class="text-[11px] font-bold uppercase tracking-wider text-rose-400">Complaints</div>
-              <div id="sesStatComplaints" class="text-2xl font-extrabold font-mono text-rose-400 mt-1">0</div>
-            </div>
+            <div class="text-[11px] text-slate-400 border-t border-slate-800/80 pt-2">Everything you&apos;ve sent</div>
           </div>
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
-            <div class="rounded-lg px-3 py-1.5 bg-slate-950/70 border border-slate-800 flex justify-between"><span class="text-slate-400">Rejected</span><span id="sesStatRejected" class="text-rose-300 font-bold">0</span></div>
-            <div class="rounded-lg px-3 py-1.5 bg-slate-950/70 border border-slate-800 flex justify-between"><span class="text-slate-400">Opens</span><span id="sesStatOpens" class="text-sky-300 font-bold">0</span></div>
-            <div class="rounded-lg px-3 py-1.5 bg-slate-950/70 border border-slate-800 flex justify-between"><span class="text-slate-400">Clicks</span><span id="sesStatClicks" class="text-emerald-300 font-bold">0</span></div>
-            <div class="rounded-lg px-3 py-1.5 bg-slate-950/70 border border-slate-800 flex justify-between"><span class="text-slate-400">Event Rows</span><span id="sesStatRows" class="text-amber-300 font-bold">0</span></div>
+
+          <div class="rounded-xl p-4 bg-slate-950 border border-slate-800 hover:border-teal-500/40 transition flex flex-col justify-between min-w-0">
+            <div class="flex items-start justify-between gap-2">
+              <div class="text-xs font-bold text-slate-200">Open rate</div>
+              <span id="sesVdmOpenDelta" class="text-[11px] font-mono font-semibold text-slate-400"></span>
+            </div>
+            <div class="my-4 flex items-center justify-between gap-3">
+              <div class="w-14 h-14 rounded-xl bg-teal-500/10 border border-teal-500/25 flex items-center justify-center shrink-0">
+                <svg class="w-8 h-8 text-teal-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M4 9l8-5 8 5v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9z"></path>
+                  <path d="M4 9l8 5 8-5"></path>
+                </svg>
+              </div>
+              <div class="text-right min-w-0">
+                <div id="sesVdmOpenRateVal" class="text-2xl font-extrabold font-mono tabular-nums text-slate-100">No data</div>
+                <div id="sesVdmOpenRateSub" class="text-[11px] text-slate-400 mt-1">0 emails</div>
+              </div>
+            </div>
+            <div class="text-[11px] text-slate-400 border-t border-slate-800/80 pt-2">Opened out of delivered emails tracked</div>
+          </div>
+
+          <div class="rounded-xl p-4 bg-slate-950 border border-slate-800 hover:border-orange-500/40 transition flex flex-col justify-between min-w-0">
+            <div class="flex items-start justify-between gap-2">
+              <div class="text-xs font-bold text-slate-200">Click rate</div>
+              <span id="sesVdmClickDelta" class="text-[11px] font-mono font-semibold text-slate-400"></span>
+            </div>
+            <div class="my-4 flex items-center justify-between gap-3">
+              <div class="w-14 h-14 rounded-xl bg-orange-500/10 border border-orange-500/25 flex items-center justify-center shrink-0">
+                <svg class="w-8 h-8 text-orange-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M9 11V6a2 2 0 0 1 4 0v5"></path>
+                  <path d="M13 10.5V9a2 2 0 0 1 4 0v4.5"></path>
+                  <path d="M17 11.5a2 2 0 0 1 3 1.7V16a6 6 0 0 1-6 6h-2.5a5 5 0 0 1-4.3-2.4L5 16a1.8 1.8 0 0 1 2.7-2.3L9 15"></path>
+                </svg>
+              </div>
+              <div class="text-right min-w-0">
+                <div id="sesVdmClickRateVal" class="text-2xl font-extrabold font-mono tabular-nums text-slate-100">No data</div>
+                <div id="sesVdmClickRateSub" class="text-[11px] text-slate-400 mt-1">0 emails</div>
+              </div>
+            </div>
+            <div class="text-[11px] text-slate-400 border-t border-slate-800/80 pt-2">Clicked out of delivered emails tracked</div>
           </div>
         </div>
 
-        <!-- Quick Date Presets, From Date, To Date & Dashboard Name -->
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
-          <div class="lg:col-span-4 space-y-1.5">
-            <span class="block h-4 leading-4 text-[11px] font-bold uppercase tracking-wider text-slate-400">Quick Date Filters</span>
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-              <button type="button" onclick="applySesQuickRange('today')" class="h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-100">Today</button>
-              <button type="button" onclick="applySesQuickRange('yesterday')" class="h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-100">Yesterday</button>
-              <button type="button" onclick="applySesQuickRange('7d')" class="h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-100">Last 7 Days</button>
-              <button type="button" onclick="applySesQuickRange('30d')" class="h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-100">Last 30 Days</button>
-            </div>
-          </div>
-
-          <div class="lg:col-span-2 space-y-1.5">
-            <label for="sesRepStartDate" class="block h-4 leading-4 text-[11px] font-bold uppercase tracking-wider text-slate-400">From Date</label>
-            <input type="date" id="sesRepStartDate" onchange="loadSesReports()" class="w-full h-9 bg-slate-950 border border-slate-700 rounded-xl px-2.5 text-xs font-mono text-slate-100" />
-          </div>
-
-          <div class="lg:col-span-2 space-y-1.5">
-            <label for="sesRepEndDate" class="block h-4 leading-4 text-[11px] font-bold uppercase tracking-wider text-slate-400">To Date</label>
-            <input type="date" id="sesRepEndDate" onchange="loadSesReports()" class="w-full h-9 bg-slate-950 border border-slate-700 rounded-xl px-2.5 text-xs font-mono text-slate-100" />
-          </div>
-
-          <div class="lg:col-span-4 space-y-1.5">
-            <label for="sesRepDashAccountName" class="block h-4 leading-4 text-[11px] font-bold uppercase tracking-wider text-slate-400">Dashboard Account Name (For Filename)</label>
-            <input type="text" id="sesRepDashAccountName" value="Super_Admin" class="w-full h-9 bg-slate-950 border border-slate-700 rounded-xl px-3 text-xs font-mono text-slate-100" />
-          </div>
-        </div>
-
-        <!-- SES Feature Report Type & Generate / Download Actions -->
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end rounded-xl p-4 bg-slate-950/80 border border-slate-800">
-          <div class="lg:col-span-5 space-y-1.5">
-            <label for="sesRepReportScope" class="block h-4 leading-4 truncate text-[11px] font-bold uppercase tracking-wider text-orange-400">AWS SES Report Feature Type</label>
-            <select id="sesRepReportScope" autocomplete="off" class="w-full h-9 bg-slate-950 border border-slate-700 rounded-xl px-3 text-xs font-semibold text-slate-100">
-              <option value="vdm_insights" selected>Real-Time Message Insights CSV (Exact 21-Col AWS SES Export)</option>
-              <option value="all_bundle">All SES Reports (5 CSVs incl. Message Insights)</option>
-              <option value="send_stats">Send Statistics &amp; Metrics CSV (SESv2 VDM / CloudWatch / SESv1)</option>
-              <option value="suppression">Suppression List CSV (Bounces &amp; Complaints)</option>
-              <option value="identities">Verified Identities, DKIM, MAIL FROM &amp; Quota CSV</option>
-              <option value="events">Exact 18-Column Event Logs CSV (S3 / SNS / Aggregate)</option>
-            </select>
-          </div>
-
-          <div class="lg:col-span-2 flex items-center h-9 px-1">
-            <label class="flex items-center gap-2 text-xs text-slate-300 font-semibold cursor-pointer whitespace-nowrap">
-              <input type="checkbox" id="sesRepAllowDup" autocomplete="off" class="rounded shrink-0" /> Allow Regenerate
-            </label>
-          </div>
-
-          <div class="lg:col-span-5 grid grid-cols-3 gap-2">
-            <button type="button" onclick="generateSelectedSesReports(false)" id="btnSesGenerate" class="keep-white w-full h-9 px-3 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold whitespace-nowrap">⚡ Generate Report</button>
-            <button type="button" onclick="downloadSesDirectCsv()" class="keep-white w-full h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap">⬇ Download CSV</button>
-            <button type="button" onclick="downloadSesBulkZip()" class="keep-white w-full h-9 px-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold whitespace-nowrap">🗜 Download ZIP</button>
-          </div>
-        </div>
-
-        <!-- Report Categories Dropdown & Search / Filter Bar -->
-        <div class="rounded-xl p-4 bg-slate-950/80 border border-orange-500/35 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <span class="text-xs font-bold uppercase tracking-wider text-orange-400">📊 Report Categories (AWS SES CSV) &amp; Event Filters</span>
-              <span class="block text-[11px] text-slate-400">Filter by AWS SES event categories, email, message ID, or region — then generate or download the exact 18-column category CSV.</span>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <span id="sesRepCatStatusMsg" class="text-[11px] font-mono text-slate-300"></span>
-              <button type="button" id="btnSesCatGenerate" onclick="generateCategorySesReport()" class="keep-white h-8 px-3 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold whitespace-nowrap">⚡ Generate Report</button>
-              <button type="button" id="btnSesCatCsv" onclick="downloadCategorySesCsv()" class="keep-white h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap">⬇ Download CSV</button>
-            </div>
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
-            <div class="space-y-1.5 relative" id="sesRepCatDropdownWrap">
-              <label for="sesRepCatDropdownBtn" class="block h-4 leading-4 truncate text-[11px] font-bold uppercase tracking-wider text-orange-400" title="Report Categories (Exact AWS SES CSV Format)">Report Categories (AWS SES CSV)</label>
-              <button type="button" id="sesRepCatDropdownBtn" onclick="toggleSesCategoryDropdown(event)" class="w-full h-9 px-3 rounded-xl bg-slate-950 border border-slate-700 hover:border-orange-500/60 flex items-center justify-between gap-2 text-xs text-slate-100">
-                <span id="sesRepCatDropdownLabel" class="truncate font-semibold">All 12 Categories Selected</span>
-                <span class="text-slate-400 shrink-0">▾</span>
+        <!-- Metrics Section: Volume & Rate over Time (UTC) -->
+        <div class="rounded-xl p-4 bg-slate-950 border border-slate-800 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-3 min-w-0 relative" id="sesVdmMetricDropWrap">
+              <span class="text-sm font-bold text-slate-100">Metrics</span>
+              <button type="button" id="sesVdmMetricDropBtn" onclick="toggleSesVdmMetricDropdown(event)" class="h-8 px-3 rounded-lg bg-slate-900 border border-slate-700 hover:border-sky-500/50 flex items-center gap-2 text-xs text-slate-200 font-semibold whitespace-nowrap">
+                <span id="sesVdmMetricDropLabel">Select metrics</span>
+                <span class="text-slate-400">▾</span>
               </button>
-              <div id="sesRepCatDropdownMenu" class="hidden absolute left-0 right-0 sm:w-80 top-full mt-1 z-40 rounded-xl bg-slate-900 border border-orange-500/40 shadow-2xl p-2.5 space-y-2">
-                <div class="flex items-center gap-1.5">
-                  <input type="text" id="sesRepCatSearchInput" oninput="filterSesCategoryDropdown()" placeholder="Search categories..." class="flex-1 h-8 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs text-slate-100" />
-                  <button type="button" onclick="setAllSesCategories(true)" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 text-[11px] font-semibold whitespace-nowrap">All (12)</button>
-                  <button type="button" onclick="setAllSesCategories(false)" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-semibold">Clear</button>
-                </div>
-                <div id="sesRepCategoriesGroup" class="max-h-60 overflow-y-auto grid grid-cols-1 gap-1 text-xs font-semibold text-slate-200">
-                  <label data-cat-search="send" class="ses-cat-dd-row px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-orange-500/40 flex items-center gap-2 cursor-pointer"><input type="checkbox" value="Send" checked onchange="onSesCategoryCheckboxChange()" class="ses-rep-cat rounded shrink-0" /> <span>Send</span></label>
-                  <label data-cat-search="delivery" class="ses-cat-dd-row px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-orange-500/40 flex items-center gap-2 cursor-pointer"><input type="checkbox" value="Delivery" checked onchange="onSesCategoryCheckboxChange()" class="ses-rep-cat rounded shrink-0" /> <span>Delivery</span></label>
-                  <label data-cat-search="bounce" class="ses-cat-dd-row px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-orange-500/40 flex items-center gap-2 cursor-pointer"><input type="checkbox" value="Bounce" checked onchange="onSesCategoryCheckboxChange()" class="ses-rep-cat rounded shrink-0" /> <span>Bounce</span></label>
-                  <label data-cat-search="permanent bounce" class="ses-cat-dd-row px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-orange-500/40 flex items-center gap-2 cursor-pointer"><input type="checkbox" value="Permanent Bounce" checked onchange="onSesCategoryCheckboxChange()" class="ses-rep-cat rounded shrink-0" /> <span>Permanent Bounce</span></label>
-                  <label data-cat-search="transient bounce" class="ses-cat-dd-row px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-orange-500/40 flex items-center gap-2 cursor-pointer"><input type="checkbox" value="Transient Bounce" checked onchange="onSesCategoryCheckboxChange()" class="ses-rep-cat rounded shrink-0" /> <span>Transient Bounce</span></label>
-                  <label data-cat-search="delivery delay" class="ses-cat-dd-row px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-orange-500/40 flex items-center gap-2 cursor-pointer"><input type="checkbox" value="Delivery Delay" checked onchange="onSesCategoryCheckboxChange()" class="ses-rep-cat rounded shrink-0" /> <span>Delivery Delay</span></label>
-                  <label data-cat-search="complaint" class="ses-cat-dd-row px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-orange-500/40 flex items-center gap-2 cursor-pointer"><input type="checkbox" value="Complaint" checked onchange="onSesCategoryCheckboxChange()" class="ses-rep-cat rounded shrink-0" /> <span>Complaint</span></label>
-                  <label data-cat-search="reject" class="ses-cat-dd-row px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-orange-500/40 flex items-center gap-2 cursor-pointer"><input type="checkbox" value="Reject" checked onchange="onSesCategoryCheckboxChange()" class="ses-rep-cat rounded shrink-0" /> <span>Reject</span></label>
-                  <label data-cat-search="rendering failure" class="ses-cat-dd-row px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-orange-500/40 flex items-center gap-2 cursor-pointer"><input type="checkbox" value="Rendering Failure" checked onchange="onSesCategoryCheckboxChange()" class="ses-rep-cat rounded shrink-0" /> <span>Rendering Failure</span></label>
-                  <label data-cat-search="open" class="ses-cat-dd-row px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-orange-500/40 flex items-center gap-2 cursor-pointer"><input type="checkbox" value="Open" checked onchange="onSesCategoryCheckboxChange()" class="ses-rep-cat rounded shrink-0" /> <span>Open</span></label>
-                  <label data-cat-search="click" class="ses-cat-dd-row px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-orange-500/40 flex items-center gap-2 cursor-pointer"><input type="checkbox" value="Click" checked onchange="onSesCategoryCheckboxChange()" class="ses-rep-cat rounded shrink-0" /> <span>Click</span></label>
-                  <label data-cat-search="subscription" class="ses-cat-dd-row px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-orange-500/40 flex items-center gap-2 cursor-pointer"><input type="checkbox" value="Subscription" checked onchange="onSesCategoryCheckboxChange()" class="ses-rep-cat rounded shrink-0" /> <span>Subscription</span></label>
-                </div>
-              </div>
+              <div id="sesVdmMetricDropMenu" class="hidden absolute left-0 top-full mt-1 z-40 w-64 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl p-2 space-y-1 text-xs"></div>
             </div>
-
-            <div class="space-y-1.5">
-              <label for="sesRepEmailFilter" class="block h-4 leading-4 truncate text-[11px] font-bold uppercase tracking-wider text-slate-400">Filter by Email Address</label>
-              <input type="text" id="sesRepEmailFilter" oninput="loadSesReports()" placeholder="recipient@domain.com" class="w-full h-9 bg-slate-950 border border-slate-700 rounded-xl px-3 text-xs font-mono text-slate-100" />
-            </div>
-            <div class="space-y-1.5">
-              <label for="sesRepMsgIdFilter" class="block h-4 leading-4 truncate text-[11px] font-bold uppercase tracking-wider text-slate-400">Filter by Message ID</label>
-              <input type="text" id="sesRepMsgIdFilter" oninput="loadSesReports()" placeholder="0100018f..." class="w-full h-9 bg-slate-950 border border-slate-700 rounded-xl px-3 text-xs font-mono text-slate-100" />
-            </div>
-            <div class="space-y-1.5">
-              <label for="sesRepEventFilter" class="block h-4 leading-4 truncate text-[11px] font-bold uppercase tracking-wider text-slate-400">Quick Event Type Filter</label>
-              <select id="sesRepEventFilter" onchange="syncSesEventFilterDropdown(); loadSesReports();" class="w-full h-9 bg-slate-950 border border-slate-700 rounded-xl px-3 text-xs font-semibold text-slate-100">
-                <option value="ALL" selected>All Selected Categories</option>
-                <option value="Send">Send</option>
-                <option value="Delivery">Delivery</option>
-                <option value="Bounce">Bounce</option>
-                <option value="Permanent Bounce">Permanent Bounce</option>
-                <option value="Transient Bounce">Transient Bounce</option>
-                <option value="Delivery Delay">Delivery Delay</option>
-                <option value="Complaint">Complaint</option>
-                <option value="Reject">Reject</option>
-                <option value="Rendering Failure">Rendering Failure</option>
-                <option value="Open">Open</option>
-                <option value="Click">Click</option>
-                <option value="Subscription">Subscription</option>
-              </select>
-            </div>
-            <div class="space-y-1.5">
-              <label for="sesRepRegionFilter" class="block h-4 leading-4 truncate text-[11px] font-bold uppercase tracking-wider text-slate-400">AWS Region</label>
-              <input type="text" id="sesRepRegionFilter" oninput="loadSesReports()" placeholder="all or us-east-1" value="all" class="w-full h-9 bg-slate-950 border border-slate-700 rounded-xl px-3 text-xs font-mono text-slate-100" />
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <button type="button" onclick="openSesVdmMessagesTab()" class="h-8 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap">Show messages</button>
+              <button type="button" id="btnSesVdmCsv" onclick="downloadSesVdmCsv()" class="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white keep-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap">⬇ Export VDM CSV</button>
+              <button type="button" onclick="loadSesReports(true)" title="Refresh AWS SES VDM Metrics" class="h-8 w-8 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-300 text-xs font-bold flex items-center justify-center">↻</button>
             </div>
           </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div class="rounded-xl p-3 bg-slate-900/70 border border-slate-800 relative min-w-0">
+              <div class="flex items-center justify-between mb-1.5">
+                <span class="text-xs font-bold text-slate-200">Volume</span>
+                <span id="sesVdmVolTooltip" class="text-[11px] font-mono text-slate-400 truncate">Hover chart points for UTC details</span>
+              </div>
+              <div id="sesVdmVolumeChartBox" class="w-full h-56"></div>
+            </div>
+            <div class="rounded-xl p-3 bg-slate-900/70 border border-slate-800 relative min-w-0">
+              <div class="flex items-center justify-between mb-1.5">
+                <span class="text-xs font-bold text-slate-200">Rate</span>
+                <span id="sesVdmRateTooltip" class="text-[11px] font-mono text-slate-400 truncate">Hover chart points for % rates</span>
+              </div>
+              <div id="sesVdmRateChartBox" class="w-full h-56"></div>
+            </div>
+          </div>
+
+          <div id="sesVdmLegendBar" class="flex flex-wrap items-center gap-3 pt-1 text-[11px] font-semibold"></div>
         </div>
 
-        <!-- Auto-Generation Schedule Builder & Management -->
-        <div class="rounded-xl p-4 bg-slate-950/80 border border-indigo-500/35 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-xs font-bold uppercase tracking-wider text-indigo-300">🕒 Auto-Generation Schedule (Uses Multi-Selected SES Accounts Above)</span>
-            <input type="hidden" id="sesSchedEditingId" value="" />
-            <button type="button" onclick="resetSesScheduleForm()" class="text-[11px] text-slate-400 hover:text-slate-200 underline">New Schedule</button>
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end text-xs">
-            <div class="lg:col-span-2 space-y-1.5">
-              <label for="sesSchedDate" class="block h-4 leading-4 truncate text-[11px] font-bold text-slate-400">Generation Date</label>
-              <input type="date" id="sesSchedDate" class="w-full h-9 bg-slate-900 border border-slate-700 rounded-lg px-2.5 font-mono text-slate-100" />
+        <!-- 6 AWS VDM Dimension Tabs: Accounts | ISP | Sending identities | Configuration sets | Tenants | Messages -->
+        <div class="rounded-xl bg-slate-950 border border-slate-800 overflow-hidden">
+          <div class="flex flex-wrap items-center justify-between gap-2 px-4 pt-2 border-b border-slate-800 bg-slate-900/50">
+            <div class="flex flex-wrap items-center gap-1 text-xs font-bold" id="sesVdmDimTabs">
+              <button type="button" data-vdm-tab="accounts" onclick="switchSesVdmTab('accounts')" class="ses-vdm-tab px-3 py-2.5 border-b-2 border-sky-400 text-sky-300 whitespace-nowrap">Accounts</button>
+              <button type="button" data-vdm-tab="isp" onclick="switchSesVdmTab('isp')" class="ses-vdm-tab px-3 py-2.5 border-b-2 border-transparent text-slate-400 hover:text-slate-200 whitespace-nowrap">ISP</button>
+              <button type="button" data-vdm-tab="identities" onclick="switchSesVdmTab('identities')" class="ses-vdm-tab px-3 py-2.5 border-b-2 border-transparent text-slate-400 hover:text-slate-200 whitespace-nowrap">Sending identities</button>
+              <button type="button" data-vdm-tab="configuration_sets" onclick="switchSesVdmTab('configuration_sets')" class="ses-vdm-tab px-3 py-2.5 border-b-2 border-transparent text-slate-400 hover:text-slate-200 whitespace-nowrap">Configuration sets</button>
+              <button type="button" data-vdm-tab="tenants" onclick="switchSesVdmTab('tenants')" class="ses-vdm-tab px-3 py-2.5 border-b-2 border-transparent text-slate-400 hover:text-slate-200 whitespace-nowrap">Tenants</button>
+              <button type="button" data-vdm-tab="messages" onclick="switchSesVdmTab('messages')" class="ses-vdm-tab px-3 py-2.5 border-b-2 border-transparent text-slate-400 hover:text-slate-200 whitespace-nowrap">Messages</button>
             </div>
-            <div class="lg:col-span-2 space-y-1.5">
-              <label for="sesSchedTime12" class="block h-4 leading-4 truncate text-[11px] font-bold text-slate-400">Time (AM/PM)</label>
-              <input type="text" id="sesSchedTime12" value="12:15 AM" placeholder="12:15 AM or 06:30 PM" class="w-full h-9 bg-slate-900 border border-slate-700 rounded-lg px-2.5 font-mono text-slate-100" />
-            </div>
-            <div class="lg:col-span-2 space-y-1.5">
-              <label for="sesSchedFreq" class="block h-4 leading-4 truncate text-[11px] font-bold text-slate-400">Frequency</label>
-              <select id="sesSchedFreq" class="w-full h-9 bg-slate-900 border border-slate-700 rounded-lg px-2.5 font-semibold text-slate-100">
-                <option value="Daily" selected>Daily</option>
-                <option value="Weekly">Weekly</option>
-                <option value="Monthly">Monthly</option>
-              </select>
-            </div>
-            <div class="lg:col-span-3 space-y-1.5">
-              <label for="sesSchedEmails" class="block h-4 leading-4 truncate text-[11px] font-bold text-slate-400">Auto-Deliver Email IDs</label>
-              <input type="text" id="sesSchedEmails" placeholder="alerts@company.com" class="w-full h-9 bg-slate-900 border border-slate-700 rounded-lg px-2.5 font-mono text-slate-100" />
-            </div>
-            <div class="lg:col-span-3 flex items-center gap-2 h-9">
-              <label class="flex items-center gap-1.5 text-slate-200 font-semibold cursor-pointer whitespace-nowrap mr-1">
-                <input type="checkbox" id="sesSchedAutoEmail" checked class="rounded" /> Auto-Email
-              </label>
-              <button type="button" onclick="saveSesSchedule(false)" class="keep-white flex-1 h-9 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold whitespace-nowrap">Save</button>
-              <button type="button" onclick="saveSesSchedule(true)" class="h-9 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 font-bold whitespace-nowrap">Run</button>
+            <div class="flex items-center gap-2 pb-1.5">
+              <input type="text" id="sesVdmDimSearch" oninput="renderSesVdmDimensionContent()" placeholder="Filter table..." class="h-7 w-40 sm:w-52 bg-slate-900 border border-slate-700 rounded-lg px-2.5 text-[11px] font-mono text-slate-100" />
+              <button type="button" onclick="openSesVdmMessagesTab()" class="h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold whitespace-nowrap">Show messages</button>
             </div>
           </div>
 
-          <div class="w-full overflow-x-auto rounded-lg border border-slate-800">
-            <table class="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr class="bg-slate-900 border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400">
-                  <th class="py-2 px-3">Accounts</th>
-                  <th class="py-2 px-3">Frequency</th>
-                  <th class="py-2 px-3">Date &amp; Time</th>
-                  <th class="py-2 px-3">Recipients</th>
-                  <th class="py-2 px-3">Status</th>
-                  <th class="py-2 px-3 text-right">Manage</th>
-                </tr>
-              </thead>
-              <tbody id="sesRepSchedulesBody" class="divide-y divide-slate-800/80">
-                <tr><td colspan="6" class="py-4 text-center text-slate-500">No schedules configured yet.</td></tr>
-              </tbody>
-            </table>
-          </div>
+          <div id="sesVdmDimBody" class="p-4 space-y-4"></div>
         </div>
-
-        <!-- Generated Reports & Account-Wise Status Table (Select, Preview, Download CSV, Send via Email, Retry) -->
-        <div class="space-y-3 rounded-xl p-4 bg-slate-950/70 border border-slate-800">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2.5">
-              <h4 class="text-xs font-bold uppercase tracking-wider text-slate-300">Account-Wise Generated Reports &amp; History (Success / Failed / Pending / In Progress)</h4>
-              <span id="sesRepHistorySelBadge" class="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-sky-500/15 border border-sky-500/35 text-sky-300">0 selected</span>
-            </div>
-            <div class="flex flex-wrap items-center gap-2 text-[11px]">
-              <button type="button" onclick="toggleAllGeneratedReportChecks(true)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold">Select All Reports</button>
-              <button type="button" onclick="toggleAllGeneratedReportChecks(false)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 font-semibold">Uncheck All</button>
-              <button type="button" onclick="retryFailedSesReports()" class="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 font-bold hover:bg-amber-500/30">🔁 Retry Failed</button>
-            </div>
-          </div>
-
-          <!-- Inline Send via Email Toolbar directly inside History Section -->
-          <div class="space-y-2.5">
-            <div class="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-center p-3 rounded-xl bg-slate-900 border border-emerald-500/30">
-              <div class="lg:col-span-4">
-                <input type="text" id="sesRepHistoryEmails" placeholder="Recipient email(s): ops@company.com, billing@company.com" class="w-full h-9 bg-slate-950 border border-slate-700 rounded-lg px-3 text-xs font-mono text-slate-100" />
-              </div>
-              <div class="lg:col-span-3">
-                <input type="text" id="sesRepHistoryFromEmail" placeholder="From Email (Opt. - auto SES)" class="w-full h-9 bg-slate-950 border border-slate-700 rounded-lg px-3 text-xs font-mono text-slate-100" />
-              </div>
-              <div class="lg:col-span-5 grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <button type="button" id="btnSesHistorySendEmail" onclick="sendSelectedSesReportsEmail('history')" class="keep-white w-full h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap">✉ Send via Email</button>
-                <button type="button" onclick="toggleSesMailSetupPanel()" class="w-full h-9 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold whitespace-nowrap">⚙ Mail Setup</button>
-                <button type="button" onclick="downloadSesBulkZip()" class="keep-white w-full h-9 px-3 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold whitespace-nowrap">🗜 ZIP Selected</button>
-              </div>
-            </div>
-
-            <!-- Collapsible Mail / SMTP Setup (No Environment Variables Needed) -->
-            <div id="sesRepMailSetupPanel" class="hidden rounded-xl p-3.5 bg-slate-900 border border-slate-700 space-y-2.5 text-xs">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="font-bold text-emerald-400">⚙ Email Delivery Settings (Saved in Dashboard DB — No Environment Variables Needed)</span>
-                <span id="sesRepMailSetupStatus" class="font-mono text-[11px] text-slate-400">Default: Auto (SMTP if saved, else AWS SES API)</span>
-              </div>
-              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 items-end">
-                <div class="space-y-1">
-                  <label for="sesMailMode" class="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Delivery Mode</label>
-                  <select id="sesMailMode" class="w-full h-9 bg-slate-950 border border-slate-700 rounded-lg px-2 text-xs text-slate-100">
-                    <option value="auto" selected>Auto (SMTP / AWS SES)</option>
-                    <option value="aws_ses">AWS SES API Only</option>
-                    <option value="smtp">Custom SMTP Only</option>
-                  </select>
-                </div>
-                <div class="space-y-1">
-                  <label for="sesMailHost" class="block text-[10px] font-bold uppercase tracking-wider text-slate-400">SMTP Host (Opt.)</label>
-                  <input type="text" id="sesMailHost" placeholder="smtp.gmail.com" class="w-full h-9 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs font-mono text-slate-100" />
-                </div>
-                <div class="space-y-1">
-                  <label for="sesMailPort" class="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Port</label>
-                  <input type="number" id="sesMailPort" value="587" class="w-full h-9 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs font-mono text-slate-100" />
-                </div>
-                <div class="space-y-1">
-                  <label for="sesMailUser" class="block text-[10px] font-bold uppercase tracking-wider text-slate-400">SMTP Username</label>
-                  <input type="text" id="sesMailUser" placeholder="user@gmail.com" class="w-full h-9 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs font-mono text-slate-100" />
-                </div>
-                <div class="space-y-1">
-                  <label for="sesMailPass" class="block text-[10px] font-bold uppercase tracking-wider text-slate-400">SMTP Password / Key</label>
-                  <input type="password" id="sesMailPass" placeholder="App Password / Secret" class="w-full h-9 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs font-mono text-slate-100" />
-                </div>
-                <button type="button" onclick="saveSesEmailSettings()" class="keep-white h-9 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold whitespace-nowrap">💾 Save Mail Setup</button>
-              </div>
-            </div>
-          </div>
-          <div id="sesRepHistoryEmailNotice" class="hidden rounded-lg px-3 py-2 text-xs font-semibold"></div>
-
-          <div class="w-full overflow-x-auto max-h-[480px] rounded-xl border border-slate-800">
-            <table class="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr class="bg-slate-950 border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400">
-                  <th class="py-2.5 px-3 w-10"><input type="checkbox" id="sesRepGenHeaderCheckAll" checked onchange="toggleAllGeneratedReportChecks(this.checked)" title="Select / Uncheck All Reports" class="rounded cursor-pointer" /></th>
-                  <th class="py-2.5 px-3">SES Account</th>
-                  <th class="py-2.5 px-3">Date Range</th>
-                  <th class="py-2.5 px-3">Generated Filename</th>
-                  <th class="py-2.5 px-3">Records</th>
-                  <th class="py-2.5 px-3">Status</th>
-                  <th class="py-2.5 px-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody id="sesRepGeneratedBody" class="divide-y divide-slate-800/80">
-                <tr><td colspan="7" class="py-6 text-center text-slate-500">Click Generate to create reports for selected SES accounts.</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- Optional Raw SES Event JSON / 21-Col CSV Import Drawer -->
-        <details class="rounded-xl p-3.5 bg-slate-950/70 border border-slate-800 text-xs">
-          <summary class="cursor-pointer font-bold text-sky-300 select-none">📥 Import AWS SES Message Insights CSV / Event JSON / SNS Logs (Optional)</summary>
-          <div class="mt-3 space-y-2.5">
-            <p class="text-[11px] text-slate-400">Paste either a 21-column AWS SES Message Insights CSV export (<code>messageid,sendtimestamp,...</code>) or AWS SES SNS/EventBridge/Firehose JSON events.</p>
-            <textarea id="sesRepRawJsonInput" rows="3" placeholder='"messageid","sendtimestamp","isp","fromaddress","destination",... OR {"eventType":"Delivery","mail":{"timestamp":"2026-12-06T12:00:00Z","messageId":"010001..."}}' class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2.5 font-mono text-[11px] text-slate-100"></textarea>
-            <div class="flex items-center justify-between gap-2">
-              <span id="sesRepIngestMsg" class="text-[11px] font-mono text-slate-400"></span>
-              <button type="button" onclick="ingestRawSesJson()" class="keep-white px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs">Ingest SES Events</button>
-            </div>
-          </div>
-        </details>
-
-        <!-- Report Preview Drawer (Excel-Style Grid Table + Raw CSV Toggle) -->
-        <div id="sesRepPreviewBox" class="hidden bg-slate-950 border border-sky-500/40 rounded-xl p-4 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div id="sesRepPreviewTitle" class="text-xs font-mono font-bold text-sky-300"></div>
-            <div class="flex flex-wrap items-center gap-2">
-              <input type="text" id="sesRepPreviewSearch" oninput="renderSesPreviewTable()" placeholder="Filter preview rows..." class="h-8 bg-slate-900 border border-slate-700 rounded-lg px-2.5 text-xs font-mono text-slate-100" />
-              <button type="button" id="sesRepPreviewModeBtn" onclick="toggleSesPreviewMode()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 text-xs font-bold">📄 Raw CSV</button>
-              <a id="sesRepPreviewDownloadLink" href="#" class="keep-white px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">⬇ Download CSV</a>
-              <button type="button" onclick="document.getElementById('sesRepPreviewBox').classList.add('hidden')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold">✕ Close</button>
-            </div>
-          </div>
-          <div id="sesRepPreviewTableWrap" class="w-full overflow-auto max-h-96 rounded-lg border border-slate-700 bg-slate-900">
-            <table id="sesRepPreviewTable" class="w-full text-left border-collapse text-[11px] font-mono"></table>
-          </div>
-          <pre id="sesRepPreviewPre" class="hidden text-[11px] font-mono text-slate-200 bg-slate-900 border border-slate-800 rounded-lg p-3 overflow-x-auto max-h-80"></pre>
-        </div>
-
-        <!-- Step-by-Step Guide Book & AWS IAM / SMTP Key Generation Manual -->
-        <details id="sesRepGuideBookDetails" class="rounded-xl p-4 bg-slate-950/70 border border-indigo-500/35 text-xs">
-          <summary class="cursor-pointer font-bold text-indigo-300 select-none flex flex-wrap items-center justify-between gap-2">
-            <span>📖 Tab 17 Step-by-Step Guide Book &amp; Key Generation Process (AWS IAM Keys, VDM &amp; Gmail/SMTP Setup)</span>
-            <span class="text-[11px] font-mono text-slate-400">Click to expand / collapse</span>
-          </summary>
-          <div class="mt-4 space-y-5 text-slate-300">
-
-            <!-- Part 1: AWS IAM Key Generation -->
-            <div class="rounded-xl p-4 bg-slate-900 border border-slate-800 space-y-3">
-              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
-                <h5 class="text-xs font-extrabold uppercase tracking-wider text-amber-400">Part 1 — How to Generate AWS Access Key &amp; Secret Key (IAM Setup)</h5>
-                <button type="button" onclick="copySesIamPolicy()" id="btnCopySesPolicy" class="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-500/40 hover:bg-amber-500/30 text-amber-300 text-[11px] font-bold">📋 Copy IAM JSON Policy</button>
-              </div>
-              <ol class="list-decimal list-inside space-y-1.5 text-xs leading-relaxed">
-                <li>Sign in to the <strong>AWS Management Console</strong> &rarr; open <strong>IAM</strong> &rarr; <strong>Users</strong> &rarr; click <strong>Create user</strong> (e.g., <code class="px-1.5 py-0.5 rounded bg-slate-950 font-mono text-sky-300">ses-reports-reader</code>).</li>
-                <li>On <strong>Set permissions</strong>, choose <strong>Attach policies directly</strong> &rarr; click <strong>Create policy</strong> &rarr; select the <strong>JSON</strong> tab and paste the policy below (grants CloudWatch, VDM Message Insights export, Suppression, Identities, STS Account ID, IAM Alias auto-detection, and SES email delivery):</li>
-              </ol>
-              <pre id="sesIamPolicyJsonPre" class="p-3 rounded-lg bg-slate-950 border border-slate-800 font-mono text-[11px] text-emerald-300 overflow-x-auto leading-relaxed">{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": [
-        "ses:GetAccount",
-        "ses:BatchGetMetricData",
-        "ses:ListSuppressedDestinations",
-        "ses:ListEmailIdentities",
-        "ses:GetEmailIdentity",
-        "ses:ListConfigurationSets",
-        "ses:CreateExportJob",
-        "ses:GetExportJob",
-        "ses:ListExportJobs",
-        "ses:GetSendStatistics",
-        "ses:GetSendQuota",
-        "ses:ListIdentities",
-        "ses:GetIdentityVerificationAttributes",
-        "ses:ListVerifiedEmailAddresses",
-        "ses:SendEmail",
-        "ses:SendRawEmail",
-        "cloudwatch:GetMetricData",
-        "sts:GetCallerIdentity",
-        "iam:ListAccountAliases"
-      ],
-      "Resource": "*"
-    },
-    {
-      "Effect": "Allow",
-      "Action": ["s3:ListBucket", "s3:GetObject"],
-      "Resource": "*"
-    }
-  ]
-}</pre>
-              <ol start="3" class="list-decimal list-inside space-y-1.5 text-xs leading-relaxed">
-                <li><strong>Enable Virtual Deliverability Manager (VDM)</strong> for Real-Time 21-Column Message Insights CSV: Open <strong>Amazon SES Console</strong> (in your target region, e.g., <code class="px-1 rounded bg-slate-950 font-mono">us-west-1</code>) &rarr; <strong>Virtual Deliverability Manager</strong> &rarr; <strong>Settings</strong> &rarr; enable <strong>VDM</strong> &amp; <strong>Dashboard</strong>.</li>
-                <li>Generate your API keys: Go to <strong>IAM &rarr; Users &rarr; your user &rarr; Security credentials &rarr; Access keys &rarr; Create access key</strong> &rarr; select <strong>Application running outside AWS</strong> &rarr; copy <strong>Access key ID</strong> (<code class="font-mono">AKIA...</code>) and <strong>Secret access key</strong> immediately.</li>
-              </ol>
-            </div>
-
-            <!-- Part 2: Step-by-Step Tab 17 Workflow -->
-            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <div class="rounded-xl p-4 bg-slate-900 border border-slate-800 space-y-2.5">
-                <h5 class="text-xs font-extrabold uppercase tracking-wider text-sky-400 border-b border-slate-800 pb-2">Part 2 — Step-by-Step Report Generation &amp; Download</h5>
-                <ol class="list-decimal list-inside space-y-1.5 text-xs leading-relaxed">
-                  <li><strong>Add Account:</strong> Enter <strong>Account Label</strong> (e.g. <code class="font-mono">Deepak-6</code>), optional <strong>Original Account Name</strong> (e.g. <code class="font-mono">Futureautomateai</code>, or leave blank for auto-detection), Access Key, Secret Key, and AWS SES Region &rarr; click <strong>+ Add Account</strong>.</li>
-                  <li><strong>Multi-Select &amp; Sync:</strong> Use <strong>Select AWS SES Accounts</strong> dropdown to check one or multiple accounts &rarr; click <strong>🔄 Sync AWS SES</strong> to pull live quotas, CloudWatch/VDM totals, suppression, identities, and Message Insights.</li>
-                  <li><strong>Set Date Range &amp; Report Type:</strong> Pick <strong>Today / Yesterday / Last 7 Days / Last 30 Days</strong> or custom dates. Pick a <strong>Feature Type</strong> (<em>Real-Time Message Insights CSV</em> gives the exact 21-column AWS export).</li>
-                  <li><strong>Filter Categories (Optional):</strong> Check any of the 12 AWS event categories under <strong>Report Categories (AWS SES CSV)</strong>, then click <strong>Generate Report</strong> &amp; <strong>Download CSV</strong> right in that card for a 18-column category-filtered export!</li>
-                  <li><strong>Generate &amp; Export Full Reports:</strong> Click <strong>⚡ Generate Report</strong> (saves per account under <code class="font-mono">AccountLabel_OrigAcct_Date.csv</code>), then click <strong>Preview</strong>, <strong>⬇ CSV</strong>, or <strong>🗜 ZIP Selected</strong>. All saved accounts persist across reloads.</li>
-                </ol>
-              </div>
-
-              <!-- Part 3: Mail / SMTP App Key Setup -->
-              <div class="rounded-xl p-4 bg-slate-900 border border-slate-800 space-y-2.5">
-                <h5 class="text-xs font-extrabold uppercase tracking-wider text-emerald-400 border-b border-slate-800 pb-2">Part 3 — Email Delivery &amp; Gmail App Password Generation (No Env Vars)</h5>
-                <ul class="space-y-2 text-xs leading-relaxed">
-                  <li><strong>Option A (Automatic AWS SES Sending):</strong> Select a Production AWS SES account above with <code class="font-mono">ses:SendEmail</code> / <code class="font-mono">ses:SendRawEmail</code>. Enter recipient email(s) in the <strong>Account-Wise Generated Reports &amp; History</strong> bar, check the reports you want attached, and click <strong>✉ Send via Email</strong> (leave <em>From Email</em> blank to auto-pick a verified SES identity).</li>
-                  <li><strong>Option B (Gmail / Custom SMTP Key Setup):</strong> Click <strong>⚙ Mail Setup</strong> inside the History bar to save SMTP directly in the dashboard database:
-                    <ol class="list-decimal list-inside pl-3 mt-1 space-y-1 text-[11px] text-slate-300">
-                      <li>For Gmail: Open <code class="font-mono">myaccount.google.com</code> &rarr; <strong>Security</strong> &rarr; enable <strong>2-Step Verification</strong>.</li>
-                      <li>Search <strong>App passwords</strong> &rarr; enter app name (e.g. <code class="font-mono">SES Reports</code>) &rarr; copy the <strong>16-character password</strong>.</li>
-                      <li>In <strong>⚙ Mail Setup</strong>: Host = <code class="font-mono">smtp.gmail.com</code>, Port = <code class="font-mono">587</code>, Username = your Gmail, Password = the 16-char App Password &rarr; click <strong>💾 Save Mail Setup</strong>.</li>
-                    </ol>
-                  </li>
-                  <li><strong>Auto-Schedule:</strong> Use <strong>🕒 Auto-Generation Schedule</strong> to run Daily/Weekly/Monthly reports at your chosen AM/PM IST time and auto-email them.</li>
-                </ul>
-              </div>
-            </div>
-
-            <!-- Part 4: Troubleshooting Table -->
-            <div class="rounded-xl p-4 bg-slate-900 border border-slate-800 space-y-2">
-              <h5 class="text-xs font-extrabold uppercase tracking-wider text-rose-400">Part 4 — Common Errors &amp; Quick Fixes</h5>
-              <div class="w-full overflow-x-auto">
-                <table class="w-full text-left border-collapse text-[11px]">
-                  <thead>
-                    <tr class="border-b border-slate-800 text-slate-400 uppercase tracking-wider">
-                      <th class="py-1.5 pr-3">Message / Symptom</th>
-                      <th class="py-1.5">Cause &amp; Resolution</th>
-                    </tr>
-                  </thead>
-                  <tbody class="divide-y divide-slate-800/80">
-                    <tr>
-                      <td class="py-2 pr-3 font-mono text-amber-300 whitespace-nowrap">AccessDeniedException on CreateExportJob</td>
-                      <td class="py-2">IAM user lacks <code class="font-mono">ses:CreateExportJob</code> / <code class="font-mono">ses:GetExportJob</code> or VDM is disabled in AWS SES Console. Apply the Part 1 policy and enable VDM in your SES region.</td>
-                    </tr>
-                    <tr>
-                      <td class="py-2 pr-3 font-mono text-amber-300 whitespace-nowrap">AccessDenied on GetSendStatistics</td>
-                      <td class="py-2">Add <code class="font-mono">ses:GetSendStatistics</code> and <code class="font-mono">ses:ListSuppressedDestinations</code> to your IAM policy (CloudWatch metrics still sync via <code class="font-mono">cloudwatch:GetMetricData</code>).</td>
-                    </tr>
-                    <tr>
-                      <td class="py-2 pr-3 font-mono text-rose-300 whitespace-nowrap">Email delivery failed / No sender</td>
-                      <td class="py-2">Verify the IAM user has <code class="font-mono">ses:SendRawEmail</code> with a verified From identity, or configure Gmail/SMTP credentials under <strong>⚙ Mail Setup</strong> (zero environment variables needed).</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-          </div>
-        </details>
       </div>
     </section>
 
@@ -4659,7 +4343,7 @@
       if (tabId === "gws") alignGwsResultsSlot();
       if (tabId === "sesreports") {
         renderSesMultiAccountSelector();
-        loadSesReports();
+        loadSesReports(true);
       }
     }
 
@@ -4888,6 +4572,12 @@
         renderAllCfBars();
         refreshServiceSelects();
         restoreS3GeminiConfig();
+        if (typeof renderSesMultiAccountSelector === "function") {
+          renderSesMultiAccountSelector();
+        }
+        if (localStorage.getItem("occ_active_tab") === "sesreports" && typeof loadSesReports === "function") {
+          loadSesReports(true);
+        }
       } catch {}
     }
 
@@ -8370,13 +8060,22 @@
     window.renderBlocklistResults = renderBlocklistResults;
 
     // =========================================================================
-    // 8. TAB 17: AWS SES REPORTS DOWNLOAD & MANAGEMENT CONTROLLER
+    // 8. TAB 17: AWS SES VIRTUAL DELIVERABILITY MANAGER (VDM) CONTROLLER
     // =========================================================================
-    let sesRepGeneratedList = [];
-    let sesRepSchedulesCache = [];
-    let sesRepPreviewCache = { headers: [], rows: [], raw: "" };
-    let sesRepPreviewMode = "table";
-    let sesRepGenerateInFlight = false;
+    let sesRepDebounceTimer = null;
+    let sesVdmLastData = null;
+    let sesVdmActiveTab = "accounts";
+    let sesVdmSelectedSeries = new Set(["sent", "delivered", "complaints", "transient_bounces", "permanent_bounces", "opens", "clicks"]);
+
+    const SES_VDM_SERIES_META = [
+      { key: "sent", rateKey: null, label: "Sent", color: "#3b82f6" },
+      { key: "delivered", rateKey: "delivered_rate", label: "Delivered", color: "#22c55e" },
+      { key: "complaints", rateKey: "complaint_rate", label: "Complaints", color: "#ef4444" },
+      { key: "transient_bounces", rateKey: "transient_bounce_rate", label: "Transient bounces", color: "#a855f7" },
+      { key: "permanent_bounces", rateKey: "permanent_bounce_rate", label: "Permanent bounces", color: "#d97706" },
+      { key: "opens", rateKey: "open_rate", label: "Opens", color: "#14b8a6" },
+      { key: "clicks", rateKey: "click_rate", label: "Clicks", color: "#f97316" }
+    ];
 
     function escSesHtml(val) {
       return String(val ?? "")
@@ -8394,6 +8093,30 @@
       return "us-east-1";
     }
 
+    function formatLocalYmd(d = new Date()) {
+      const yr = d.getFullYear();
+      const mo = String(d.getMonth() + 1).padStart(2, "0");
+      const dy = String(d.getDate()).padStart(2, "0");
+      return `${yr}-${mo}-${dy}`;
+    }
+
+    function fmtSesNum(n) {
+      return Number(n || 0).toLocaleString("en-US");
+    }
+
+    function fmtSesCompact(n) {
+      const v = Number(n || 0);
+      if (v >= 1000000) return `${(v / 1000000).toFixed(v % 1000000 === 0 ? 0 : 1)}M`;
+      if (v >= 1000) return `${(v / 1000).toFixed(v >= 10000 || v % 1000 === 0 ? 0 : 1)}K`;
+      return String(Math.round(v));
+    }
+
+    function fmtSesRate(r) {
+      if (r === null || r === undefined || Number.isNaN(Number(r))) return "-";
+      const n = Number(r);
+      return `${Number.isInteger(n) ? n : Number(n.toFixed(2))}%`;
+    }
+
     function getSesSavedAccounts() {
       try { return JSON.parse(localStorage.getItem("occ_ses_accounts") || "[]"); } catch { return []; }
     }
@@ -8401,8 +8124,7 @@
     function toggleSesAccountDropdown(ev) {
       if (ev) ev.stopPropagation();
       const menu = document.getElementById("sesRepAccDropdownMenu");
-      if (!menu) return;
-      menu.classList.toggle("hidden");
+      if (menu) menu.classList.toggle("hidden");
     }
 
     function filterSesAccountDropdown() {
@@ -8442,10 +8164,10 @@
       if (wrap && menu && !menu.classList.contains("hidden") && !wrap.contains(ev.target)) {
         menu.classList.add("hidden");
       }
-      const catWrap = document.getElementById("sesRepCatDropdownWrap");
-      const catMenu = document.getElementById("sesRepCatDropdownMenu");
-      if (catWrap && catMenu && !catMenu.classList.contains("hidden") && !catWrap.contains(ev.target)) {
-        catMenu.classList.add("hidden");
+      const vdmWrap = document.getElementById("sesVdmMetricDropWrap");
+      const vdmMenu = document.getElementById("sesVdmMetricDropMenu");
+      if (vdmWrap && vdmMenu && !vdmMenu.classList.contains("hidden") && !vdmWrap.contains(ev.target)) {
+        vdmMenu.classList.add("hidden");
       }
     });
 
@@ -8453,8 +8175,6 @@
       const all = getSesSavedAccounts();
       const boxes = Array.from(document.querySelectorAll("#sesRepMultiAccountList .ses-multi-acc-cb:checked"));
       const chosen = boxes.map(cb => all[Number(cb.value)]).filter(Boolean);
-      const s3Bucket = (document.getElementById("sesRepAccS3Bucket")?.value || "").trim();
-      const s3Prefix = (document.getElementById("sesRepAccS3Prefix")?.value || "").trim();
       if (chosen.length) {
         const seenAcc = new Set();
         const uniq = [];
@@ -8464,12 +8184,7 @@
           const k = ak ? `${ak}|${reg}` : `lbl:${(a.label || "").trim().toLowerCase()}|${reg}`;
           if (seenAcc.has(k)) continue;
           seenAcc.add(k);
-          uniq.push({
-            ...a,
-            region: reg,
-            s3_bucket: a.s3_bucket || s3Bucket,
-            s3_prefix: a.s3_prefix || s3Prefix
-          });
+          uniq.push({ ...a, region: reg });
         }
         return uniq;
       }
@@ -8479,7 +8194,7 @@
       const lbl = (document.getElementById("sesRepAccLabel")?.value || "").trim() || "SES_Account";
       const orig = (document.getElementById("sesRepAccOrigId")?.value || "").trim();
       const reg = normalizeSesRegion(document.getElementById("sesRepAccRegion")?.value || "us-east-1");
-      return [{ label: lbl, ses_original_account: orig, access_key: ak, secret_key: sk, region: reg, s3_bucket: s3Bucket, s3_prefix: s3Prefix }];
+      return [{ label: lbl, ses_original_account: orig, access_key: ak, secret_key: sk, region: reg }];
     }
 
     function saveSesCheckedState() {
@@ -8513,9 +8228,9 @@
         const fp = getAccountFingerprint("ses", acc);
         const isChecked = (!checkedMap || checkedMap[fp] !== false) ? "checked" : "";
         return `
-          <div data-search="${escSesHtml(displayLabel + ' ' + cleanReg + ' ' + (acc.ses_original_account || ''))}" class="ses-acc-dd-row flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-800 hover:border-amber-500/40">
+          <div data-search="${escSesHtml(displayLabel + " " + cleanReg + " " + (acc.ses_original_account || ""))}" class="ses-acc-dd-row flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-800 hover:border-amber-500/40">
             <label class="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
-              <input type="checkbox" value="${idx}" ${isChecked} class="ses-multi-acc-cb rounded shrink-0" onchange="saveSesCheckedState(); updateSesAccountDropdownSummary(); loadSesReports();" />
+              <input type="checkbox" value="${idx}" ${isChecked} class="ses-multi-acc-cb rounded shrink-0" onchange="saveSesCheckedState(); updateSesAccountDropdownSummary(); loadSesReports(true);" />
               <span class="font-bold text-slate-100 truncate">${escSesHtml(displayLabel)}</span>
             </label>
             <div class="flex items-center gap-1.5 shrink-0">
@@ -8537,14 +8252,14 @@
       saveSesCheckedState();
       if (typeof refreshServiceSelects === "function") refreshServiceSelects();
       syncAccountsToServer("ses", list);
-      loadSesReports();
+      loadSesReports(true);
     }
 
     function selectAllSesAccounts(checked) {
       document.querySelectorAll("#sesRepMultiAccountList .ses-multi-acc-cb").forEach(cb => { cb.checked = Boolean(checked); });
       saveSesCheckedState();
       updateSesAccountDropdownSummary();
-      loadSesReports();
+      loadSesReports(true);
     }
 
     function saveSesReportsAccount() {
@@ -8555,15 +8270,13 @@
       const accessKey = (document.getElementById("sesRepAccKey")?.value || "").trim();
       const secretKey = (document.getElementById("sesRepAccSecret")?.value || "").trim();
       const region = normalizeSesRegion(document.getElementById("sesRepAccRegion")?.value || "us-east-1");
-      const s3Bucket = (document.getElementById("sesRepAccS3Bucket")?.value || "").trim();
-      const s3Prefix = (document.getElementById("sesRepAccS3Prefix")?.value || "").trim();
 
       if (!accessKey || !secretKey) {
         flashSavedStatus("sesRepAccSaveMsg", "❌ Enter both AWS Access Key ID and AWS Secret Key before adding.");
         return;
       }
 
-      const entry = { label, ses_original_account: sesOrig, access_key: accessKey, secret_key: secretKey, region, s3_bucket: s3Bucket, s3_prefix: s3Prefix };
+      const entry = { label, ses_original_account: sesOrig, access_key: accessKey, secret_key: secretKey, region };
       const fp = getAccountFingerprint("ses", entry);
       const existIdx = list.findIndex(x => getAccountFingerprint("ses", x) === fp);
       let targetIdx = existIdx;
@@ -8592,120 +8305,31 @@
       if (typeof refreshServiceSelects === "function") refreshServiceSelects();
       syncAccountsToServer("ses", list);
       flashSavedStatus("sesRepAccSaveMsg", `✅ Added & Saved "${list[targetIdx].label}" (${region}) — synced across Tab 11 & Tab 17`);
-      loadSesReports();
+      loadSesReports(true);
     }
 
-    function initSesReportsTab() {
-      const today = new Date().toISOString().slice(0, 10);
-      const sEl = document.getElementById("sesRepStartDate");
-      const eEl = document.getElementById("sesRepEndDate");
-      const sdEl = document.getElementById("sesSchedDate");
-      if (sEl && !sEl.value) sEl.value = today;
-      if (eEl && !eEl.value) eEl.value = today;
-      if (sdEl && !sdEl.value) sdEl.value = today;
-      renderSesMultiAccountSelector();
-      updateSesCategoryBadge();
-      loadSesEmailSettings();
-    }
-
-    function applySesQuickRange(preset) {
-      const now = new Date();
-      const fmt = d => d.toISOString().slice(0, 10);
-      const endStr = fmt(now);
-      let startStr = endStr;
-
-      if (preset === "yesterday") {
-        const y = new Date(now.getTime() - 86400000);
-        startStr = fmt(y);
-        const eEl = document.getElementById("sesRepEndDate");
-        if (eEl) eEl.value = fmt(y);
-      } else if (preset === "7d") {
-        const s = new Date(now.getTime() - 6 * 86400000);
-        startStr = fmt(s);
-        const eEl = document.getElementById("sesRepEndDate");
-        if (eEl) eEl.value = endStr;
-      } else if (preset === "30d") {
-        const s = new Date(now.getTime() - 29 * 86400000);
-        startStr = fmt(s);
-        const eEl = document.getElementById("sesRepEndDate");
-        if (eEl) eEl.value = endStr;
-      } else {
-        const eEl = document.getElementById("sesRepEndDate");
-        if (eEl) eEl.value = endStr;
-      }
-
-      const sEl = document.getElementById("sesRepStartDate");
-      if (sEl) sEl.value = startStr;
-      loadSesReports();
-    }
-
-    function getSelectedSesCategories() {
-      const dd = document.getElementById("sesRepEventFilter")?.value || "ALL";
-      if (dd !== "ALL") return [dd];
-      const boxes = Array.from(document.querySelectorAll("#sesRepCategoriesGroup .ses-rep-cat:checked"));
-      const chosen = boxes.map(b => b.value).filter(Boolean);
-      return chosen.length ? chosen : [
-        "Send", "Delivery", "Bounce", "Permanent Bounce", "Transient Bounce",
-        "Delivery Delay", "Complaint", "Reject", "Rendering Failure", "Open", "Click", "Subscription"
-      ];
-    }
-
-    function toggleSesCategoryDropdown(ev) {
-      if (ev) ev.stopPropagation();
-      const menu = document.getElementById("sesRepCatDropdownMenu");
-      if (menu) menu.classList.toggle("hidden");
-    }
-
-    function filterSesCategoryDropdown() {
-      const q = (document.getElementById("sesRepCatSearchInput")?.value || "").trim().toLowerCase();
-      document.querySelectorAll("#sesRepCategoriesGroup .ses-cat-dd-row").forEach(row => {
-        const hay = (row.dataset.catSearch || row.textContent || "").toLowerCase();
-        row.classList.toggle("hidden", Boolean(q) && !hay.includes(q));
+    function clearActiveSesRangeHighlight() {
+      document.querySelectorAll("#panel-sesreports .ses-range-btn").forEach(btn => {
+        btn.classList.remove("bg-orange-600", "text-white", "ring-1", "ring-orange-400");
+        if (!btn.classList.contains("bg-slate-800")) btn.classList.add("bg-slate-800");
+        if (!btn.classList.contains("hover:bg-slate-700")) btn.classList.add("hover:bg-slate-700");
+        if (!btn.classList.contains("text-slate-100")) btn.classList.add("text-slate-100");
       });
     }
 
-    function updateSesCategoryBadge() {
-      const all = Array.from(document.querySelectorAll("#sesRepCategoriesGroup .ses-rep-cat"));
-      const active = all.filter(b => b.checked);
-      const lbl = document.getElementById("sesRepCatDropdownLabel");
-      if (lbl) {
-        if (!active.length) {
-          lbl.textContent = "0 Selected (Defaulting All 12)";
-        } else if (active.length === all.length) {
-          lbl.textContent = `All ${all.length} Categories Selected`;
-        } else if (active.length <= 2) {
-          lbl.textContent = `${active.length} Selected: ${active.map(x => x.value).join(", ")}`;
-        } else {
-          lbl.textContent = `${active.length}/${all.length} Selected: ${active.slice(0, 2).map(x => x.value).join(", ")} +${active.length - 2}`;
-        }
+    function updateActiveSesRangeHighlight(preset) {
+      clearActiveSesRangeHighlight();
+      if (!preset) return;
+      const btn = document.querySelector(`#panel-sesreports .ses-range-btn[data-ses-range="${preset}"]`);
+      if (btn) {
+        btn.classList.remove("bg-slate-800", "hover:bg-slate-700", "text-slate-100");
+        btn.classList.add("bg-orange-600", "text-white", "ring-1", "ring-orange-400");
       }
     }
 
-    function onSesCategoryCheckboxChange() {
-      const dd = document.getElementById("sesRepEventFilter");
-      if (dd) dd.value = "ALL";
-      updateSesCategoryBadge();
-      loadSesReports();
-    }
-
-    function setAllSesCategories(checked) {
-      document.querySelectorAll("#sesRepCategoriesGroup .ses-rep-cat").forEach(b => { b.checked = Boolean(checked); });
-      const dd = document.getElementById("sesRepEventFilter");
-      if (dd) dd.value = "ALL";
-      updateSesCategoryBadge();
-      loadSesReports();
-    }
-
-    function syncSesEventFilterDropdown() {
-      const dd = document.getElementById("sesRepEventFilter")?.value || "ALL";
-      if (dd === "ALL") {
-        updateSesCategoryBadge();
-        return;
-      }
-      document.querySelectorAll("#sesRepCategoriesGroup .ses-rep-cat").forEach(b => {
-        b.checked = (b.value === dd);
-      });
-      updateSesCategoryBadge();
+    function debouncedLoadSesReports() {
+      if (sesRepDebounceTimer) clearTimeout(sesRepDebounceTimer);
+      sesRepDebounceTimer = setTimeout(() => { loadSesReports(false); }, 320);
     }
 
     function showSesReportError(msg) {
@@ -8715,158 +8339,502 @@
       if (msg) {
         banner.textContent = `Error: ${msg}`;
         banner.classList.remove("hidden");
-        if (badge) badge.textContent = "Error • Check Details";
+        if (badge) {
+          badge.textContent = "Error • Check Details";
+          badge.classList.remove("bg-emerald-500/15", "border-emerald-500/35", "text-emerald-300");
+          badge.classList.add("bg-rose-500/15", "border-rose-500/40", "text-rose-300");
+        }
       } else {
         banner.textContent = "";
         banner.classList.add("hidden");
-        if (badge) badge.textContent = "Ready • Exact AWS CSV Schema";
+        if (badge) {
+          badge.textContent = "Ready • AWS SES VDM";
+          badge.classList.remove("bg-rose-500/15", "border-rose-500/40", "text-rose-300");
+          badge.classList.add("bg-emerald-500/15", "border-emerald-500/35", "text-emerald-300");
+        }
       }
     }
 
-    function getSesReportStatusBadge(status) {
-      const st = String(status || "Pending");
-      if (st === "Success" || st === "Completed") {
-        return `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">${st}</span>`;
-      }
-      if (st === "Failed") {
-        return `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40">${st}</span>`;
-      }
-      if (st === "In Progress") {
-        return `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-sky-500/20 text-sky-300 border border-sky-500/40">${st}</span>`;
-      }
-      return `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">${st}</span>`;
+    function toggleSesVdmMetricDropdown(ev) {
+      if (ev) ev.stopPropagation();
+      const menu = document.getElementById("sesVdmMetricDropMenu");
+      if (menu) menu.classList.toggle("hidden");
     }
 
-    function renderGeneratedReportsTable(reports) {
-      sesRepGeneratedList = Array.isArray(reports) ? reports : [];
-      const tbody = document.getElementById("sesRepGeneratedBody");
-      if (!tbody) return;
-      if (!sesRepGeneratedList.length) {
-        tbody.innerHTML = `<tr><td colspan="7" class="py-6 text-center text-slate-500">Click Generate to create reports for selected SES accounts.</td></tr>`;
-        updateSesGeneratedSelectionCount();
-        return;
+    function renderSesVdmMetricSelector() {
+      const menu = document.getElementById("sesVdmMetricDropMenu");
+      const lbl = document.getElementById("sesVdmMetricDropLabel");
+      if (menu) {
+        menu.innerHTML = SES_VDM_SERIES_META.map(m => {
+          const chk = sesVdmSelectedSeries.has(m.key) ? "checked" : "";
+          return `
+            <label class="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-slate-800 cursor-pointer">
+              <span class="flex items-center gap-2 min-w-0">
+                <input type="checkbox" ${chk} onchange="toggleSesVdmMetricSeries('${m.key}')" class="rounded shrink-0" />
+                <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${m.color}"></span>
+                <span class="text-slate-200 truncate">${escSesHtml(m.label)}</span>
+              </span>
+            </label>
+          `;
+        }).join("");
       }
-
-      tbody.innerHTML = sesRepGeneratedList.map(r => {
-        const errNote = r.error_message ? `<div class="text-[11px] text-amber-300 mt-1 leading-snug max-w-[300px]">${escSesHtml(r.error_message)}</div>` : "";
-        const retryBtn = r.status === "Failed"
-          ? `<button type="button" onclick="retryFailedSesReports([${r.id}])" class="px-2 py-1 rounded bg-amber-500/20 text-amber-300 font-bold text-[11px]">Retry</button>`
-          : "";
-        return `
-          <tr class="hover:bg-slate-800/40 align-middle">
-            <td class="py-2.5 px-3"><input type="checkbox" value="${r.id}" checked onchange="updateSesGeneratedSelectionCount()" class="ses-gen-rep-cb rounded cursor-pointer" /></td>
-            <td class="py-2.5 px-3 whitespace-nowrap">
-              <div class="font-bold text-slate-100">${escSesHtml(r.ses_account_label || "")}</div>
-              <div class="font-mono text-[10px] text-slate-400">${escSesHtml(r.ses_original_account || "")} • ${normalizeSesRegion(r.region)}</div>
-            </td>
-            <td class="py-2.5 px-3 font-mono text-slate-300 whitespace-nowrap">${escSesHtml(r.from_date)} → ${escSesHtml(r.to_date)}</td>
-            <td class="py-2.5 px-3 font-mono text-[11px] text-sky-300 min-w-[230px]">
-              <div class="break-all">${escSesHtml(r.filename || "")}</div>
-              <div class="text-[10px] text-slate-400 mt-0.5">${escSesHtml(r.report_type || "")}</div>
-            </td>
-            <td class="py-2.5 px-3 font-mono text-slate-200 whitespace-nowrap">${r.record_count ?? 0}</td>
-            <td class="py-2.5 px-3 min-w-[160px]">${getSesReportStatusBadge(r.status)}${errNote}</td>
-            <td class="py-2.5 px-3 text-right whitespace-nowrap space-x-1.5">
-              <button type="button" onclick="previewSesReport(${r.id})" class="px-2.5 py-1 rounded bg-sky-500/20 text-sky-300 font-bold text-[11px]">Preview</button>
-              <a href="/api/ses-reports/file/${r.id}" class="inline-block px-2.5 py-1 rounded bg-emerald-500/20 text-emerald-300 font-bold text-[11px]">⬇ CSV</a>
-              ${retryBtn}
-              <button type="button" onclick="deleteGeneratedSesReport(${r.id})" class="px-2 py-1 rounded bg-rose-500/20 text-rose-300 font-bold text-[11px]">Del</button>
-            </td>
-          </tr>
-        `;
-      }).join("");
-      updateSesGeneratedSelectionCount();
-    }
-
-    function updateSesGeneratedSelectionCount() {
-      const all = Array.from(document.querySelectorAll("#sesRepGeneratedBody .ses-gen-rep-cb"));
-      const checked = all.filter(cb => cb.checked);
-      const badge = document.getElementById("sesRepHistorySelBadge");
-      const master = document.getElementById("sesRepGenHeaderCheckAll");
-      if (badge) badge.textContent = `${checked.length} of ${all.length} selected`;
-      if (master) {
-        master.checked = all.length > 0 && checked.length === all.length;
-        master.indeterminate = checked.length > 0 && checked.length < all.length;
+      if (lbl) {
+        lbl.textContent = sesVdmSelectedSeries.size === SES_VDM_SERIES_META.length
+          ? "Select metrics"
+          : `${sesVdmSelectedSeries.size} metric(s) selected`;
       }
     }
 
-    function toggleAllGeneratedReportChecks(checked) {
-      document.querySelectorAll("#sesRepGeneratedBody .ses-gen-rep-cb").forEach(cb => { cb.checked = Boolean(checked); });
-      updateSesGeneratedSelectionCount();
-    }
-
-    function getCheckedGeneratedReportIds() {
-      return Array.from(document.querySelectorAll("#sesRepGeneratedBody .ses-gen-rep-cb:checked")).map(cb => Number(cb.value)).filter(Boolean);
-    }
-
-    function syncSesHistoryEmailInputs(source) {
-      const topEl = document.getElementById("sesRepShareEmails");
-      const histEl = document.getElementById("sesRepHistoryEmails");
-      if (!topEl || !histEl) return;
-      if (source === "history") topEl.value = histEl.value;
-      else histEl.value = topEl.value;
-    }
-
-    function showSesHistoryEmailNotice(type, msg) {
-      const box = document.getElementById("sesRepHistoryEmailNotice");
-      if (!box) return;
-      if (!msg) {
-        box.textContent = "";
-        box.className = "hidden rounded-lg px-3 py-2 text-xs font-semibold";
-        return;
-      }
-      box.classList.remove("hidden");
-      if (type === "success") {
-        box.className = "rounded-lg px-3 py-2 text-xs font-semibold bg-emerald-500/15 border border-emerald-500/40 text-emerald-300";
-      } else if (type === "info") {
-        box.className = "rounded-lg px-3 py-2 text-xs font-semibold bg-sky-500/15 border border-sky-500/40 text-sky-300";
+    function toggleSesVdmMetricSeries(key) {
+      if (sesVdmSelectedSeries.has(key)) {
+        if (sesVdmSelectedSeries.size > 1) sesVdmSelectedSeries.delete(key);
       } else {
-        box.className = "rounded-lg px-3 py-2 text-xs font-semibold bg-rose-500/15 border border-rose-500/40 text-rose-300";
+        sesVdmSelectedSeries.add(key);
       }
-      box.textContent = msg;
+      renderSesVdmMetricSelector();
+      renderSesVdmLegend();
+      if (sesVdmLastData) renderSesVdmCharts(sesVdmLastData.timeseries || []);
     }
 
-    function renderSesSchedulesTable(schedules) {
-      sesRepSchedulesCache = Array.isArray(schedules) ? schedules : [];
-      const tbody = document.getElementById("sesRepSchedulesBody");
-      if (!tbody) return;
-      if (!sesRepSchedulesCache.length) {
-        tbody.innerHTML = `<tr><td colspan="6" class="py-4 text-center text-slate-500">No schedules configured yet.</td></tr>`;
-        return;
-      }
-
-      tbody.innerHTML = sesRepSchedulesCache.map(s => {
-        let accNames = "Default";
-        try {
-          const arr = JSON.parse(s.accounts_json || "[]");
-          if (arr.length) accNames = arr.map(a => a.label || a.region || "SES").join(", ");
-        } catch {}
-        const isPaused = Boolean(s.paused);
+    function renderSesVdmLegend() {
+      const bar = document.getElementById("sesVdmLegendBar");
+      if (!bar) return;
+      bar.innerHTML = SES_VDM_SERIES_META.map(m => {
+        const active = sesVdmSelectedSeries.has(m.key);
         return `
-          <tr class="hover:bg-slate-800/40">
-            <td class="py-2 px-3 font-semibold text-slate-100">${accNames}</td>
-            <td class="py-2 px-3 font-mono text-indigo-300">${s.frequency}</td>
-            <td class="py-2 px-3 font-mono text-slate-300">${s.schedule_date || ""} • ${s.time_12h || ""}</td>
-            <td class="py-2 px-3 font-mono text-slate-400">${s.recipient_emails || "—"}</td>
-            <td class="py-2 px-3">${getSesReportStatusBadge(isPaused ? "Paused" : "Success")}</td>
-            <td class="py-2 px-3 text-right whitespace-nowrap space-x-1.5">
-              <button type="button" onclick="editSesSchedule(${s.id})" class="px-2 py-1 rounded bg-sky-500/20 text-sky-300 font-bold text-[11px]">Edit</button>
-              <button type="button" onclick="togglePauseSesSchedule(${s.id})" class="px-2 py-1 rounded bg-amber-500/20 text-amber-300 font-bold text-[11px]">${isPaused ? "Resume" : "Pause"}</button>
-              <button type="button" onclick="deleteSesSchedule(${s.id})" class="px-2 py-1 rounded bg-rose-500/20 text-rose-300 font-bold text-[11px]">Delete</button>
-            </td>
-          </tr>
+          <button type="button" onclick="toggleSesVdmMetricSeries('${m.key}')" class="flex items-center gap-1.5 px-2 py-1 rounded-md border ${active ? "border-slate-700 bg-slate-900 text-slate-200" : "border-slate-800/60 bg-slate-950 text-slate-500 opacity-60"} hover:border-slate-600 transition">
+            <span class="inline-block w-3 h-0.5 rounded-full" style="background:${m.color}"></span>
+            <span>${escSesHtml(m.label)}</span>
+          </button>
         `;
       }).join("");
     }
 
-    async function loadSesReports() {
-      const startDate = document.getElementById("sesRepStartDate")?.value || "";
+    function renderSesVdmSingleSvgChart(containerId, tooltipId, seriesRows, mode) {
+      const box = document.getElementById(containerId);
+      const tipEl = document.getElementById(tooltipId);
+      if (!box) return;
+      const pts = Array.isArray(seriesRows) ? seriesRows : [];
+      if (!pts.length) {
+        box.innerHTML = `<div class="h-full flex items-center justify-center text-xs text-slate-500 font-mono">No VDM metric points in selected date range</div>`;
+        return;
+      }
+
+      const W = 560;
+      const H = 215;
+      const padL = 46;
+      const padR = 16;
+      const padT = 14;
+      const padB = 34;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+
+      const activeMeta = SES_VDM_SERIES_META.filter(m => sesVdmSelectedSeries.has(m.key) && (mode === "volume" || m.rateKey));
+      let yMax = mode === "rate" ? 100 : 10;
+      if (mode === "volume") {
+        let maxV = 0;
+        for (const p of pts) {
+          for (const m of activeMeta) maxV = Math.max(maxV, Number(p[m.key] || 0));
+        }
+        yMax = maxV > 0 ? Math.ceil(maxV * 1.12) : 10;
+      } else {
+        let maxR = 0;
+        for (const p of pts) {
+          for (const m of activeMeta) maxR = Math.max(maxR, Number(p[m.rateKey] || 0));
+        }
+        yMax = maxR > 25 ? 100 : (maxR > 5 ? 25 : (maxR > 1 ? 10 : 5));
+      }
+
+      const xFor = i => pts.length === 1 ? padL + plotW / 2 : padL + (i / (pts.length - 1)) * plotW;
+      const yFor = v => padT + plotH - (Math.min(yMax, Math.max(0, Number(v || 0))) / yMax) * plotH;
+
+      const gridLines = [0, 0.25, 0.5, 0.75, 1].map(frac => {
+        const y = padT + plotH - frac * plotH;
+        const val = yMax * frac;
+        const lbl = mode === "rate" ? `${Math.round(val)}%` : fmtSesCompact(val);
+        return `
+          <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="rgba(148,163,184,0.18)" stroke-dasharray="2,2" />
+          <text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="#94a3b8" font-size="10" font-family="ui-monospace,monospace">${lbl}</text>
+        `;
+      }).join("");
+
+      const xTickStep = Math.max(1, Math.ceil(pts.length / 5));
+      const xTicks = pts.map((p, idx) => {
+        if (idx !== 0 && idx !== pts.length - 1 && idx % xTickStep !== 0) return "";
+        const x = xFor(idx);
+        return `<text x="${x.toFixed(1)}" y="${H - 12}" text-anchor="middle" fill="#94a3b8" font-size="10" font-family="ui-monospace,monospace">${escSesHtml(p.label || p.date)}</text>`;
+      }).join("");
+
+      const linesSvg = activeMeta.map(m => {
+        const fld = mode === "rate" ? m.rateKey : m.key;
+        const coords = pts.map((p, idx) => `${xFor(idx).toFixed(1)},${yFor(p[fld]).toFixed(1)}`).join(" ");
+        const dots = pts.length <= 35
+          ? pts.map((p, idx) => `<circle cx="${xFor(idx).toFixed(1)}" cy="${yFor(p[fld]).toFixed(1)}" r="2.2" fill="${m.color}" />`).join("")
+          : "";
+        return `<polyline fill="none" stroke="${m.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="${coords}" />${dots}`;
+      }).join("");
+
+      const hoverCols = pts.map((p, idx) => {
+        const x = xFor(idx);
+        const colW = pts.length === 1 ? plotW : plotW / pts.length;
+        const summaryTxt = activeMeta.map(m => {
+          const fld = mode === "rate" ? m.rateKey : m.key;
+          const vStr = mode === "rate" ? fmtSesRate(p[fld]) : fmtSesNum(p[fld]);
+          return `${m.label}: ${vStr}`;
+        }).join(" | ");
+        return `<rect x="${(x - colW / 2).toFixed(1)}" y="${padT}" width="${colW.toFixed(1)}" height="${plotH}" fill="transparent" data-idx="${idx}" data-tip="${escSesHtml((p.date || p.label) + " UTC — " + summaryTxt)}" />`;
+      }).join("");
+
+      box.innerHTML = `
+        <svg viewBox="0 0 ${W} ${H}" class="w-full h-full overflow-visible select-none">
+          ${gridLines}
+          ${xTicks}
+          <text x="${(padL + plotW / 2).toFixed(1)}" y="${H - 1}" text-anchor="middle" fill="#64748b" font-size="9" font-weight="700">Time (UTC)</text>
+          ${linesSvg}
+          <g class="ses-hover-layer">${hoverCols}</g>
+        </svg>
+      `;
+
+      if (tipEl) {
+        box.querySelectorAll(".ses-hover-layer rect").forEach(rect => {
+          rect.addEventListener("mouseenter", () => {
+            tipEl.textContent = rect.getAttribute("data-tip") || "";
+          });
+        });
+      }
+    }
+
+    function renderSesVdmCharts(timeseries) {
+      renderSesVdmMetricSelector();
+      renderSesVdmLegend();
+      renderSesVdmSingleSvgChart("sesVdmVolumeChartBox", "sesVdmVolTooltip", timeseries, "volume");
+      renderSesVdmSingleSvgChart("sesVdmRateChartBox", "sesVdmRateTooltip", timeseries, "rate");
+    }
+
+    function switchSesVdmTab(tabKey) {
+      sesVdmActiveTab = tabKey || "accounts";
+      document.querySelectorAll("#sesVdmDimTabs .ses-vdm-tab").forEach(btn => {
+        const active = btn.getAttribute("data-vdm-tab") === sesVdmActiveTab;
+        btn.classList.toggle("border-sky-400", active);
+        btn.classList.toggle("text-sky-300", active);
+        btn.classList.toggle("border-transparent", !active);
+        btn.classList.toggle("text-slate-400", !active);
+      });
+      renderSesVdmDimensionContent();
+    }
+
+    function openSesVdmMessagesTab() {
+      switchSesVdmTab("messages");
+      document.getElementById("sesVdmDimTabs")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    function renderSesVdmBreakdownTable(rows, entityLabel, emptyMsg) {
+      const q = (document.getElementById("sesVdmDimSearch")?.value || "").trim().toLowerCase();
+      const list = (rows || []).filter(r => !q || String(r.name || "").toLowerCase().includes(q));
+      if (!list.length) {
+        return `<div class="py-8 text-center text-xs text-slate-400 font-mono">${escSesHtml(emptyMsg)}</div>`;
+      }
+      return `
+        <div class="w-full overflow-x-auto rounded-xl border border-slate-800">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr class="bg-slate-900 border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400">
+                <th class="py-2.5 px-3">${escSesHtml(entityLabel)}</th>
+                <th class="py-2.5 px-3 text-right">Sent</th>
+                <th class="py-2.5 px-3 text-right">Delivered</th>
+                <th class="py-2.5 px-3 text-right">Delivery %</th>
+                <th class="py-2.5 px-3 text-right">Complaints</th>
+                <th class="py-2.5 px-3 text-right">Transient Bounces</th>
+                <th class="py-2.5 px-3 text-right">Permanent Bounces</th>
+                <th class="py-2.5 px-3 text-right">Opens</th>
+                <th class="py-2.5 px-3 text-right">Clicks</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/80 font-mono tabular-nums">
+              ${list.map(r => `
+                <tr class="hover:bg-slate-900/60">
+                  <td class="py-2 px-3 font-sans font-semibold text-slate-100">${escSesHtml(r.name || r.account_label || "-")}</td>
+                  <td class="py-2 px-3 text-right text-slate-100">${fmtSesNum(r.sent)}</td>
+                  <td class="py-2 px-3 text-right text-emerald-400">${fmtSesNum(r.delivered)}</td>
+                  <td class="py-2 px-3 text-right text-slate-300">${fmtSesRate(r.delivery_rate)}</td>
+                  <td class="py-2 px-3 text-right text-rose-400">${fmtSesNum(r.complaints)}</td>
+                  <td class="py-2 px-3 text-right text-purple-300">${fmtSesNum(r.transient_bounces)}</td>
+                  <td class="py-2 px-3 text-right text-amber-300">${fmtSesNum(r.permanent_bounces)}</td>
+                  <td class="py-2 px-3 text-right text-teal-300">${fmtSesNum(r.opens)}</td>
+                  <td class="py-2 px-3 text-right text-orange-300">${fmtSesNum(r.clicks)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function renderSesVdmDimensionContent() {
+      const container = document.getElementById("sesVdmDimBody");
+      if (!container) return;
+      const data = sesVdmLastData || {};
+      const dims = data.dimensions || {};
+      const q = (document.getElementById("sesVdmDimSearch")?.value || "").trim().toLowerCase();
+
+      if (sesVdmActiveTab === "accounts") {
+        const stats = (data.account_stats || []).filter(r => !q || String(r.metric || "").toLowerCase().includes(q));
+        const colorByKey = Object.fromEntries(SES_VDM_SERIES_META.map(m => [m.key, m.color]));
+        const statsHtml = `
+          <div>
+            <div class="flex items-center justify-between mb-2.5">
+              <span class="text-xs font-bold uppercase tracking-wider text-slate-300">Account statistics</span>
+              <span class="text-[11px] font-mono text-slate-400">${data.period?.prev_start_date ? `Compared vs ${escSesHtml(data.period.prev_start_date)} → ${escSesHtml(data.period.prev_end_date)}` : ""}</span>
+            </div>
+            <div class="w-full overflow-x-auto rounded-xl border border-slate-800">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="bg-slate-900 border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400">
+                    <th class="py-2.5 px-4">Metric</th>
+                    <th class="py-2.5 px-4 text-right">Volume</th>
+                    <th class="py-2.5 px-4 text-right">% Rate</th>
+                    <th class="py-2.5 px-4 text-right">% Difference</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-800/80">
+                  ${stats.map(s => {
+                    const dotColor = colorByKey[s.key] || "#94a3b8";
+                    let diffHtml = `<span class="text-slate-500">-</span>`;
+                    if (s.diff_pct !== null && s.diff_pct !== undefined) {
+                      const dv = Number(s.diff_pct);
+                      const sign = dv > 0 ? "+" : "";
+                      const cls = s.key === "sent" || s.key === "delivered" || s.key === "opens" || s.key === "clicks"
+                        ? (dv > 0 ? "text-emerald-400" : (dv < 0 ? "text-rose-400" : "text-slate-300"))
+                        : (dv > 0 ? "text-amber-300" : (dv < 0 ? "text-emerald-400" : "text-slate-300"));
+                      diffHtml = `<span class="font-bold ${cls}">${sign}${dv}%</span>`;
+                    }
+                    return `
+                      <tr class="hover:bg-slate-900/60">
+                        <td class="py-2.5 px-4 font-semibold text-slate-100">
+                          <span class="inline-flex items-center gap-2.5">
+                            <span class="w-3 h-3 rounded-full border-2 shrink-0" style="border-color:${dotColor}"></span>
+                            <span>${escSesHtml(s.metric)}</span>
+                          </span>
+                        </td>
+                        <td class="py-2.5 px-4 text-right font-mono tabular-nums text-slate-100 font-semibold">${fmtSesNum(s.volume)}</td>
+                        <td class="py-2.5 px-4 text-right font-mono tabular-nums text-slate-300">${fmtSesRate(s.rate_pct)}</td>
+                        <td class="py-2.5 px-4 text-right font-mono tabular-nums">${diffHtml}</td>
+                      </tr>
+                    `;
+                  }).join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+        const accList = (dims.accounts || []).map(a => ({ ...a, name: `${a.account_label || a.account_id} (${a.region} • ${a.source})` }));
+        const accHtml = accList.length
+          ? `<div class="space-y-2"><div class="text-xs font-bold uppercase tracking-wider text-slate-300">Selected AWS SES Accounts Breakdown</div>${renderSesVdmBreakdownTable(accList, "Account (Region • Source)", "")}</div>`
+          : "";
+        container.innerHTML = statsHtml + accHtml;
+        return;
+      }
+
+      if (sesVdmActiveTab === "isp") {
+        container.innerHTML = renderSesVdmBreakdownTable(
+          dims.isp || [],
+          "ISP",
+          "No ISP breakdown rows yet. Click '🔄 Sync VDM Data' with VDM enabled on your AWS SES account."
+        );
+        return;
+      }
+
+      if (sesVdmActiveTab === "identities") {
+        container.innerHTML = renderSesVdmBreakdownTable(
+          dims.identities || [],
+          "Sending identity",
+          "No Sending identity metrics yet. Click '🔄 Sync VDM Data' with VDM enabled on your AWS SES account."
+        );
+        return;
+      }
+
+      if (sesVdmActiveTab === "configuration_sets") {
+        container.innerHTML = renderSesVdmBreakdownTable(
+          dims.configuration_sets || [],
+          "Configuration set",
+          "No Configuration set metrics yet. Click '🔄 Sync VDM Data' with VDM enabled on your AWS SES account."
+        );
+        return;
+      }
+
+      if (sesVdmActiveTab === "tenants") {
+        container.innerHTML = renderSesVdmBreakdownTable(
+          dims.tenants || [],
+          "Tenant",
+          "No Tenant metrics yet. Click '🔄 Sync VDM Data' if SES Tenants are configured on your AWS SES account."
+        );
+        return;
+      }
+
+      // Messages tab
+      const msgs = (dims.messages || []).filter(m => {
+        if (!q) return true;
+        return [m.messageid, m.fromaddress, m.destination, m.subject, m.isp, m.last_delivery_event, m.configuration_set]
+          .some(v => String(v || "").toLowerCase().includes(q));
+      });
+      if (!msgs.length) {
+        container.innerHTML = `<div class="py-8 text-center text-xs text-slate-400 font-mono">No VDM Message Insights rows in this date range. Click '🔄 Sync VDM Data' with VDM enabled on AWS SES.</div>`;
+        return;
+      }
+      container.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
+          <span>Showing ${msgs.length} VDM message row(s)</span>
+          <button type="button" onclick="downloadSesVdmCsv()" class="px-2.5 py-1 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold">⬇ Export Exact 21-Col VDM CSV</button>
+        </div>
+        <div class="w-full overflow-x-auto max-h-96 rounded-xl border border-slate-800">
+          <table class="w-full text-left border-collapse text-[11px] font-mono">
+            <thead class="sticky top-0 bg-slate-900 text-slate-300">
+              <tr class="border-b border-slate-800 text-[10px] uppercase tracking-wider">
+                <th class="py-2 px-2.5">Timestamp</th>
+                <th class="py-2 px-2.5">Message ID</th>
+                <th class="py-2 px-2.5">From</th>
+                <th class="py-2 px-2.5">Destination</th>
+                <th class="py-2 px-2.5">ISP</th>
+                <th class="py-2 px-2.5">Delivery Event</th>
+                <th class="py-2 px-2.5">Engagement</th>
+                <th class="py-2 px-2.5">Subject / Diagnostic</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/80">
+              ${msgs.map(m => `
+                <tr class="hover:bg-slate-900/60">
+                  <td class="py-1.5 px-2.5 whitespace-nowrap text-slate-300">${escSesHtml(m.sendtimestamp || "")}</td>
+                  <td class="py-1.5 px-2.5 text-sky-300 max-w-[170px] truncate" title="${escSesHtml(m.messageid)}">${escSesHtml(m.messageid)}</td>
+                  <td class="py-1.5 px-2.5 text-slate-200 max-w-[160px] truncate" title="${escSesHtml(m.fromaddress)}">${escSesHtml(m.fromaddress)}</td>
+                  <td class="py-1.5 px-2.5 text-slate-200 max-w-[170px] truncate" title="${escSesHtml(m.destination)}">${escSesHtml(m.destination)}</td>
+                  <td class="py-1.5 px-2.5 text-amber-300 whitespace-nowrap">${escSesHtml(m.isp || "-")}</td>
+                  <td class="py-1.5 px-2.5 text-emerald-300 whitespace-nowrap">${escSesHtml(m.last_delivery_event || "-")}</td>
+                  <td class="py-1.5 px-2.5 text-teal-300 whitespace-nowrap">${escSesHtml(m.last_engagement_event || "-")}</td>
+                  <td class="py-1.5 px-2.5 text-slate-400 max-w-[240px] truncate" title="${escSesHtml((m.subject || "") + " " + (m.diagnostic_code || ""))}">${escSesHtml(m.diagnostic_code || m.subject || "-")}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function renderSesVdmDashboard(data) {
+      sesVdmLastData = data || {};
+      const sum = data.summary || {};
+      const kpis = data.kpis || {};
+      const ts = data.timeseries || [];
+      const sv = kpis.total_send_volume || { volume: sum.sent || 0, diff_pct: null };
+      const or = kpis.open_rate || {};
+      const cr = kpis.click_rate || {};
+
+      const rangePill = document.getElementById("sesVdmDateRangePill");
+      if (rangePill && data.period) {
+        rangePill.textContent = data.period.start_date === data.period.end_date
+          ? data.period.start_date
+          : `${data.period.start_date} → ${data.period.end_date} (${data.period.span_days}d)`;
+      }
+
+      const regSum = document.getElementById("sesVdmRegionSummary");
+      if (regSum) {
+        const sel = getSelectedSesMultiAccounts().filter(a => a.access_key || a.label !== "SES_Account");
+        const regs = Array.from(new Set(sel.map(a => a.region).filter(Boolean)));
+        regSum.textContent = regs.length
+          ? `Full account overview • Viewing data from ${regs.join(", ")}`
+          : "Full account overview • Viewing synced AWS SES VDM data";
+      }
+
+      const elTotalSend = document.getElementById("sesVdmTotalSend");
+      const elTotalDelta = document.getElementById("sesVdmTotalSendDelta");
+      if (elTotalSend) elTotalSend.textContent = fmtSesNum(sv.volume ?? sum.sent ?? 0);
+      if (elTotalDelta) {
+        if (sv.diff_pct !== null && sv.diff_pct !== undefined) {
+          const dv = Number(sv.diff_pct);
+          elTotalDelta.className = `text-[11px] font-semibold font-mono mt-1 ${dv >= 0 ? "text-emerald-400" : "text-rose-400"}`;
+          elTotalDelta.textContent = `${dv >= 0 ? "▲ Up" : "▼ Down"} ${Math.abs(dv)}%`;
+        } else {
+          elTotalDelta.className = "text-[11px] font-semibold font-mono text-slate-400 mt-1";
+          elTotalDelta.textContent = "Previous period: 0";
+        }
+      }
+
+      const elOpenVal = document.getElementById("sesVdmOpenRateVal");
+      const elOpenSub = document.getElementById("sesVdmOpenRateSub");
+      const elOpenDelta = document.getElementById("sesVdmOpenDelta");
+      if (elOpenVal) elOpenVal.textContent = or.has_data && or.rate_pct !== null ? `${or.rate_pct}%` : "No data";
+      if (elOpenSub) elOpenSub.textContent = or.has_data ? `${fmtSesNum(or.volume)} emails` : "0 emails";
+      if (elOpenDelta) elOpenDelta.textContent = (or.diff_pct !== null && or.diff_pct !== undefined) ? `${or.diff_pct >= 0 ? "+" : ""}${or.diff_pct}%` : "";
+
+      const elClickVal = document.getElementById("sesVdmClickRateVal");
+      const elClickSub = document.getElementById("sesVdmClickRateSub");
+      const elClickDelta = document.getElementById("sesVdmClickDelta");
+      if (elClickVal) elClickVal.textContent = cr.has_data && cr.rate_pct !== null ? `${cr.rate_pct}%` : "No data";
+      if (elClickSub) elClickSub.textContent = cr.has_data ? `${fmtSesNum(cr.volume)} emails` : "0 emails";
+      if (elClickDelta) elClickDelta.textContent = (cr.diff_pct !== null && cr.diff_pct !== undefined) ? `${cr.diff_pct >= 0 ? "+" : ""}${cr.diff_pct}%` : "";
+
+      renderSesVdmCharts(ts);
+      renderSesVdmDimensionContent();
+    }
+
+    function initSesReportsTab() {
+      const today = formatLocalYmd(new Date());
+      const sEl = document.getElementById("sesRepStartDate");
+      const eEl = document.getElementById("sesRepEndDate");
+      if (sEl && !sEl.value) sEl.value = today;
+      if (eEl && !eEl.value) eEl.value = today;
+      if (sEl && eEl && sEl.value === today && eEl.value === today) {
+        updateActiveSesRangeHighlight("today");
+      }
+      renderSesMultiAccountSelector();
+      renderSesVdmMetricSelector();
+      renderSesVdmLegend();
+    }
+
+    function applySesQuickRange(preset) {
+      const now = new Date();
+      const endLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const endStr = formatLocalYmd(endLocal);
+      let startStr = endStr;
+
+      if (preset === "yesterday") {
+        const y = new Date(endLocal.getFullYear(), endLocal.getMonth(), endLocal.getDate() - 1);
+        startStr = formatLocalYmd(y);
+        const eEl = document.getElementById("sesRepEndDate");
+        if (eEl) eEl.value = startStr;
+      } else if (preset === "7d") {
+        const s = new Date(endLocal.getFullYear(), endLocal.getMonth(), endLocal.getDate() - 6);
+        startStr = formatLocalYmd(s);
+        const eEl = document.getElementById("sesRepEndDate");
+        if (eEl) eEl.value = endStr;
+      } else if (preset === "30d") {
+        const s = new Date(endLocal.getFullYear(), endLocal.getMonth(), endLocal.getDate() - 29);
+        startStr = formatLocalYmd(s);
+        const eEl = document.getElementById("sesRepEndDate");
+        if (eEl) eEl.value = endStr;
+      } else {
+        const eEl = document.getElementById("sesRepEndDate");
+        if (eEl) eEl.value = endStr;
+      }
+
+      const sEl = document.getElementById("sesRepStartDate");
+      if (sEl) sEl.value = startStr;
+      updateActiveSesRangeHighlight(preset);
+      loadSesReports(true);
+    }
+
+    async function loadSesReports(syncMetrics = false) {
+      const startDate = document.getElementById("sesRepStartDate")?.value || formatLocalYmd(new Date());
       const endDate = document.getElementById("sesRepEndDate")?.value || startDate;
-      const email = (document.getElementById("sesRepEmailFilter")?.value || "").trim();
-      const messageId = (document.getElementById("sesRepMsgIdFilter")?.value || "").trim();
       const region = (document.getElementById("sesRepRegionFilter")?.value || "all").trim();
-      const categories = getSelectedSesCategories();
-      const selAccs = getSelectedSesMultiAccounts();
+      const savedAll = getSesSavedAccounts();
+      const checkedCount = document.querySelectorAll("#sesRepMultiAccountList .ses-multi-acc-cb:checked").length;
+      const manualKey = (document.getElementById("sesRepAccKey")?.value || "").trim();
+      let selAccs = [];
+      if (checkedCount > 0 || manualKey) {
+        selAccs = getSelectedSesMultiAccounts();
+      } else if (savedAll.length > 0) {
+        selAccs = [{ label: "__none_selected__" }];
+      }
       const firstAcc = selAccs[0] || {};
 
       try {
@@ -8876,10 +8844,9 @@
           body: JSON.stringify({
             start_date: startDate,
             end_date: endDate,
-            categories,
-            email,
-            message_id: messageId,
             region,
+            accounts: selAccs,
+            sync_metrics: Boolean(syncMetrics),
             aws_access_key: firstAcc.access_key || "",
             aws_secret_key: firstAcc.secret_key || "",
             aws_region: firstAcc.region || region
@@ -8887,7 +8854,7 @@
         });
         const rawText = await resp.text();
         if (!rawText || !rawText.trim()) {
-          showSesReportError(`Empty response (HTTP ${resp.status}) from /api/ses-reports/query. Restart Uvicorn and verify main.py has no syntax errors.`);
+          showSesReportError(`Empty response (HTTP ${resp.status}) from /api/ses-reports/query.`);
           return;
         }
         let data = null;
@@ -8898,58 +8865,42 @@
           return;
         }
         if (!resp.ok || !data || !data.ok) {
-          showSesReportError(data?.error || `Failed to load SES reports (HTTP ${resp.status}).`);
+          showSesReportError(data?.error || `Failed to load SES VDM dashboard (HTTP ${resp.status}).`);
           return;
         }
         showSesReportError("");
 
         const sum = data.summary || {};
-        document.getElementById("sesStatSent").textContent = String(sum.sent ?? 0);
-        document.getElementById("sesStatDelivered").textContent = String(sum.delivered ?? 0);
-        document.getElementById("sesStatBounced").textContent = String(sum.bounced ?? 0);
-        document.getElementById("sesStatComplaints").textContent = String(sum.complaints ?? 0);
-        const rejEl = document.getElementById("sesStatRejected");
-        const opEl = document.getElementById("sesStatOpens");
-        const clEl = document.getElementById("sesStatClicks");
-        const rwEl = document.getElementById("sesStatRows");
-        if (rejEl) rejEl.textContent = String(sum.rejected ?? 0);
-        if (opEl) opEl.textContent = String(sum.opens ?? 0);
-        if (clEl) clEl.textContent = String(sum.clicks ?? 0);
-        if (rwEl) rwEl.textContent = String(sum.matching_rows ?? 0);
-
-        const schedResp = await fetch("/api/ses-reports/schedules")
-          .then(async r => {
-            const t = await r.text();
-            return t ? JSON.parse(t) : {};
-          })
-          .catch(() => ({}));
-        if (schedResp && schedResp.ok) {
-          renderGeneratedReportsTable(schedResp.reports || []);
-          renderSesSchedulesTable(schedResp.schedules || []);
+        const badgeEl = document.getElementById("sesRepStatusBadge");
+        if (badgeEl) {
+          badgeEl.textContent = (Array.isArray(sum.sources) && sum.sources.length)
+            ? `Synced • ${sum.sources.join(" + ")}`
+            : "Ready • AWS SES VDM";
         }
+        renderSesVdmDashboard(data);
       } catch (err) {
-        showSesReportError(err?.message || "Network error loading SES reports.");
+        showSesReportError(err?.message || "Network error loading SES VDM data.");
       }
     }
 
     async function syncAwsSesNow() {
       const btn = document.getElementById("btnSesSyncAws");
       const box = document.getElementById("sesRepAwsSyncBox");
-      const fromDate = document.getElementById("sesRepStartDate")?.value || new Date().toISOString().slice(0, 10);
+      const fromDate = document.getElementById("sesRepStartDate")?.value || formatLocalYmd(new Date());
       const toDate = document.getElementById("sesRepEndDate")?.value || fromDate;
       const accounts = getSelectedSesMultiAccounts();
       const origText = btn ? btn.textContent : "";
-      if (btn) { btn.disabled = true; btn.textContent = "⏳ Syncing AWS SES..."; }
+      if (btn) { btn.disabled = true; btn.textContent = "⏳ Syncing VDM..."; }
 
       try {
         const resp = await fetch("/api/ses-reports/sync-aws", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ accounts, from_date: fromDate, to_date: toDate, sync_s3: true })
+          body: JSON.stringify({ accounts, from_date: fromDate, to_date: toDate, sync_s3: false })
         });
         const data = await resp.json();
         if (!resp.ok || !data.ok) {
-          showSesReportError(data.error || "AWS SES sync failed.");
+          showSesReportError(data.error || "AWS SES VDM sync failed.");
           return;
         }
         showSesReportError("");
@@ -8958,79 +8909,45 @@
           box.classList.remove("hidden");
           box.innerHTML = list.map(a => {
             if (!a.ok) {
-              return `<div class="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 font-mono">${a.label} (${a.region}): ${a.error || "Failed"}</div>`;
+              return `<div class="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 font-mono">${escSesHtml(a.label)} (${escSesHtml(a.region)}): ${escSesHtml(a.error || "Failed")}</div>`;
             }
             const q = a.quota || {};
             const t = a.totals || {};
-            const warns = (a.warnings || []).length ? `<div class="text-[10px] text-amber-300 mt-1">Notes: ${a.warnings.join(" • ")}</div>` : "";
+            const vdmBadge = q.vdm_enabled === true
+              ? `<span class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono text-[10px]">VDM Enabled</span>`
+              : (q.vdm_enabled === false ? `<span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 font-mono text-[10px]">VDM Disabled</span>` : "");
+            const warns = (a.warnings || []).length ? `<div class="text-[10px] text-amber-300 mt-1">Notes: ${escSesHtml(a.warnings.join(" • "))}</div>` : "";
             return `
               <div class="p-2.5 rounded-lg bg-slate-900 border border-slate-800 space-y-1">
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                  <span class="font-bold text-sky-300">${a.label} <span class="font-mono text-slate-400">(${a.account_id} • ${a.region})</span></span>
-                  <span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[10px]">${q.account_mode || "SES"} • 24h Quota: ${q.sent_last_24h ?? 0}/${q.max_24h_send ?? 0} (${q.max_send_rate ?? 0}/s)</span>
+                  <span class="font-bold text-sky-300">${escSesHtml(a.label)} <span class="font-mono text-slate-400">(${escSesHtml(a.account_id)} • ${escSesHtml(a.region)})</span></span>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    ${vdmBadge}
+                    <span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[10px]">${escSesHtml(q.account_mode || "SES")} • 24h Quota: ${q.sent_last_24h ?? 0}/${q.max_24h_send ?? 0} (${q.max_send_rate ?? 0}/s)</span>
+                  </div>
                 </div>
                 <div class="text-[11px] font-mono text-slate-300">
-                  Source: ${t.source || "ses"} | Sent: ${t.sent ?? 0} | Delivered: ${t.delivered ?? 0} | Bounced: ${t.bounced ?? 0} | Complaints: ${t.complaints ?? 0} | Message Insights (21-col): ${a.vdm_count ?? 0} | Suppressed: ${a.suppression_count ?? 0} | Identities: ${a.identities_count ?? 0} | S3 Logs: ${a.s3_ingested ?? 0}
+                  Source: ${escSesHtml(t.source || "sesv2_vdm")} | Sent: ${fmtSesNum(t.sent ?? 0)} | Delivered: ${fmtSesNum(t.delivered ?? 0)} | Bounced: ${fmtSesNum(t.bounced ?? 0)} | Complaints: ${fmtSesNum(t.complaints ?? 0)} | Message Insights: ${fmtSesNum(a.vdm_count ?? 0)}
                 </div>
                 ${warns}
               </div>
             `;
           }).join("");
         }
-        await loadSesReports();
+        await loadSesReports(false);
       } catch (err) {
-        showSesReportError(err?.message || "AWS SES sync error.");
+        showSesReportError(err?.message || "AWS SES VDM sync error.");
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = origText; }
       }
     }
 
-    async function ingestRawSesJson() {
-      const rawJson = (document.getElementById("sesRepRawJsonInput")?.value || "").trim();
-      const msgEl = document.getElementById("sesRepIngestMsg");
-      if (!rawJson) {
-        if (msgEl) msgEl.textContent = "Paste JSON or 21-column CSV first.";
-        return;
-      }
-      try {
-        const resp = await fetch("/api/ses-reports/ingest", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ raw_json: rawJson })
-        });
-        const data = await resp.json();
-        if (!resp.ok || !data.ok) {
-          if (msgEl) msgEl.textContent = data.error || "Ingest failed.";
-          return;
-        }
-        if (msgEl) msgEl.textContent = `Inserted ${data.inserted}, skipped ${data.duplicates_skipped} duplicates.`;
-        await loadSesReports();
-      } catch (err) {
-        if (msgEl) msgEl.textContent = err?.message || "Ingest request failed.";
-      }
-    }
-
-    async function deleteGeneratedSesReport(reportId) {
-      try {
-        const resp = await fetch(`/api/ses-reports/generated/${reportId}`, { method: "DELETE" });
-        const data = await resp.json();
-        if (data.ok) {
-          renderGeneratedReportsTable(data.reports || []);
-          renderSesSchedulesTable(data.schedules || []);
-        }
-      } catch {}
-    }
-
-    async function downloadSesDirectCsv(scopeOverride = null, btnOverrideId = null, statusElId = null) {
-      const startDate = document.getElementById("sesRepStartDate")?.value || new Date().toISOString().slice(0, 10);
+    async function downloadSesVdmCsv() {
+      const startDate = document.getElementById("sesRepStartDate")?.value || formatLocalYmd(new Date());
       const endDate = document.getElementById("sesRepEndDate")?.value || startDate;
-      const reportScope = scopeOverride || document.getElementById("sesRepReportScope")?.value || "vdm_insights";
-      const scopeToDownload = reportScope === "all_bundle" ? "vdm_insights" : reportScope;
-      const btn = btnOverrideId ? document.getElementById(btnOverrideId) : null;
-      const statusEl = statusElId ? document.getElementById(statusElId) : null;
+      const btn = document.getElementById("btnSesVdmCsv");
       const origTxt = btn ? btn.textContent : "";
       if (btn) { btn.disabled = true; btn.textContent = "⏳ Downloading..."; }
-      if (statusEl) { statusEl.textContent = "⏳ Building CSV from AWS SES / cached records..."; }
       try {
         const resp = await fetch("/api/ses-reports/download-csv", {
           method: "POST",
@@ -9038,485 +8955,30 @@
           body: JSON.stringify({
             start_date: startDate,
             end_date: endDate,
-            categories: getSelectedSesCategories(),
-            email: (document.getElementById("sesRepEmailFilter")?.value || "").trim(),
-            message_id: (document.getElementById("sesRepMsgIdFilter")?.value || "").trim(),
             region: (document.getElementById("sesRepRegionFilter")?.value || "all").trim(),
-            report_scope: scopeToDownload,
+            report_scope: "vdm_insights",
             accounts: getSelectedSesMultiAccounts()
           })
         });
         if (!resp.ok) {
           const errObj = await resp.json().catch(() => ({}));
-          const errMsg = errObj.error || "CSV download failed.";
-          if (statusEl) statusEl.textContent = `❌ ${errMsg}`;
-          showSesReportError(errMsg);
+          showSesReportError(errObj.error || "VDM CSV download failed.");
           return;
         }
         const blob = await resp.blob();
         const disp = resp.headers.get("Content-Disposition") || "";
         const m = disp.match(/filename="([^"]+)"/i);
-        const fname = m ? m[1] : `aws_ses_${scopeToDownload}_${startDate}.csv`;
+        const fname = m ? m[1] : `aws_ses_vdm_insights_${startDate}.csv`;
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
         a.download = fname;
         a.click();
-        if (statusEl) statusEl.textContent = `✅ Downloaded ${fname}`;
         showSesReportError("");
-        loadSesReports();
       } catch (err) {
-        const errMsg = err?.message || "CSV download error.";
-        if (statusEl) statusEl.textContent = `❌ ${errMsg}`;
-        showSesReportError(errMsg);
+        showSesReportError(err?.message || "VDM CSV download error.");
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = origTxt; }
       }
-    }
-
-    async function generateSelectedSesReports(allowDuplicate = false, scopeOverride = null, btnOverrideId = null, statusElId = null) {
-      if (sesRepGenerateInFlight) return;
-      sesRepGenerateInFlight = true;
-      const fromDate = document.getElementById("sesRepStartDate")?.value || new Date().toISOString().slice(0, 10);
-      const toDate = document.getElementById("sesRepEndDate")?.value || fromDate;
-      const dashAccName = (document.getElementById("sesRepDashAccountName")?.value || "Super_Admin").trim();
-      const reportScope = scopeOverride || document.getElementById("sesRepReportScope")?.value || "vdm_insights";
-      const forceDup = Boolean(allowDuplicate || document.getElementById("sesRepAllowDup")?.checked);
-      const accounts = getSelectedSesMultiAccounts();
-      const btn = document.getElementById(btnOverrideId || "btnSesGenerate");
-      const statusEl = statusElId ? document.getElementById(statusElId) : null;
-      const origTxt = btn ? btn.textContent : "";
-      if (btn) { btn.disabled = true; btn.textContent = "⏳ Generating..."; }
-      if (statusEl) { statusEl.textContent = "⏳ Syncing AWS SES & generating category report..."; }
-
-      try {
-        const resp = await fetch("/api/ses-reports/generate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            accounts,
-            from_date: fromDate,
-            to_date: toDate,
-            categories: getSelectedSesCategories(),
-            dashboard_account_name: dashAccName,
-            email: (document.getElementById("sesRepEmailFilter")?.value || "").trim(),
-            message_id: (document.getElementById("sesRepMsgIdFilter")?.value || "").trim(),
-            report_scope: reportScope,
-            sync_aws: true,
-            allow_duplicate: forceDup
-          })
-        });
-        const rawText = await resp.text();
-        if (!rawText || !rawText.trim()) {
-          const msg = `Empty response (HTTP ${resp.status}) from /api/ses-reports/generate. Restart Uvicorn and verify the route is loaded.`;
-          if (statusEl) statusEl.textContent = `❌ ${msg}`;
-          showSesReportError(msg);
-          return;
-        }
-        let data = null;
-        try {
-          data = JSON.parse(rawText);
-        } catch {
-          const msg = `Non-JSON response (HTTP ${resp.status}): ${rawText.slice(0, 180)}`;
-          if (statusEl) statusEl.textContent = `❌ ${msg}`;
-          showSesReportError(msg);
-          return;
-        }
-        if (!resp.ok || !data.ok) {
-          const msg = data.error || `Report generation failed (HTTP ${resp.status}).`;
-          if (statusEl) statusEl.textContent = `❌ ${msg}`;
-          showSesReportError(msg);
-          return;
-        }
-        if (statusEl) {
-          const genList = Array.isArray(data.generated) ? data.generated : [];
-          const totRows = genList.reduce((sum, item) => sum + Number(item?.record_count || 0), 0);
-          const fnames = genList.map(x => x?.filename).filter(Boolean).slice(0, 2).join(", ");
-          statusEl.textContent = `✅ Generated ${genList.length} report(s) (${totRows} rows)${fnames ? " • " + fnames : ""}`;
-        }
-        showSesReportError("");
-        renderGeneratedReportsTable(data.reports || []);
-        renderSesSchedulesTable(data.schedules || []);
-        await loadSesReports();
-      } catch (err) {
-        const msg = err?.message || "Generation request failed.";
-        if (statusEl) statusEl.textContent = `❌ ${msg}`;
-        showSesReportError(msg);
-      } finally {
-        sesRepGenerateInFlight = false;
-        if (btn) { btn.disabled = false; btn.textContent = origTxt; }
-      }
-    }
-
-    function generateCategorySesReport() {
-      return generateSelectedSesReports(false, "events", "btnSesCatGenerate", "sesRepCatStatusMsg");
-    }
-
-    function downloadCategorySesCsv() {
-      return downloadSesDirectCsv("events", "btnSesCatCsv", "sesRepCatStatusMsg");
-    }
-
-    async function retryFailedSesReports(specificIds = null) {
-      const dashAccName = (document.getElementById("sesRepDashAccountName")?.value || "Super_Admin").trim();
-      try {
-        const resp = await fetch("/api/ses-reports/retry-failed", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            report_ids: specificIds || [],
-            dashboard_account_name: dashAccName
-          })
-        });
-        const data = await resp.json();
-        if (!data.ok) {
-          showSesReportError(data.error || "Retry failed.");
-          return;
-        }
-        showSesReportError("");
-        renderGeneratedReportsTable(data.reports || []);
-        renderSesSchedulesTable(data.schedules || []);
-      } catch (err) {
-        showSesReportError(err?.message || "Retry request failed.");
-      }
-    }
-
-    function toggleSesPreviewMode() {
-      sesRepPreviewMode = sesRepPreviewMode === "table" ? "raw" : "table";
-      const btn = document.getElementById("sesRepPreviewModeBtn");
-      const tblWrap = document.getElementById("sesRepPreviewTableWrap");
-      const pre = document.getElementById("sesRepPreviewPre");
-      if (btn) btn.textContent = sesRepPreviewMode === "table" ? "📄 Raw CSV" : "📊 Excel Table";
-      if (tblWrap) tblWrap.classList.toggle("hidden", sesRepPreviewMode !== "table");
-      if (pre) pre.classList.toggle("hidden", sesRepPreviewMode !== "raw");
-    }
-
-    function renderSesPreviewTable() {
-      const tbl = document.getElementById("sesRepPreviewTable");
-      if (!tbl) return;
-      const headers = sesRepPreviewCache.headers || [];
-      const rows = sesRepPreviewCache.rows || [];
-      const q = (document.getElementById("sesRepPreviewSearch")?.value || "").trim().toLowerCase();
-
-      const filtered = q
-        ? rows.filter(r => headers.some(h => String(r[h] ?? "").toLowerCase().includes(q)))
-        : rows;
-
-      const theadHtml = `
-        <thead class="sticky top-0 z-10 bg-slate-800 text-slate-200">
-          <tr>
-            <th class="py-2 px-2.5 border border-slate-700 text-center w-10 font-bold">#</th>
-            ${headers.map(h => `<th class="py-2 px-3 border border-slate-700 font-bold whitespace-nowrap uppercase tracking-wider text-[10px]">${escSesHtml(h)}</th>`).join("")}
-          </tr>
-        </thead>
-      `;
-
-      if (!filtered.length) {
-        tbl.innerHTML = theadHtml + `
-          <tbody>
-            <tr>
-              <td colspan="${headers.length + 1}" class="py-6 px-4 text-center text-slate-400 border border-slate-700">
-                ${rows.length ? "No rows match your preview filter." : "0 data rows in this report."}
-              </td>
-            </tr>
-          </tbody>
-        `;
-        return;
-      }
-
-      const tbodyHtml = filtered.map((row, idx) => `
-        <tr class="${idx % 2 === 0 ? "bg-slate-900" : "bg-slate-950"} hover:bg-sky-500/10">
-          <td class="py-1.5 px-2.5 border border-slate-700/80 text-center text-slate-400 select-none">${idx + 1}</td>
-          ${headers.map(h => `<td class="py-1.5 px-3 border border-slate-700/80 text-slate-100 whitespace-nowrap max-w-[320px] truncate" title="${escSesHtml(row[h] ?? "")}">${escSesHtml(row[h] ?? "")}</td>`).join("")}
-        </tr>
-      `).join("");
-
-      tbl.innerHTML = theadHtml + `<tbody>${tbodyHtml}</tbody>`;
-    }
-
-    async function previewSesReport(reportId) {
-      try {
-        const resp = await fetch(`/api/ses-reports/preview/${reportId}`);
-        const data = await resp.json();
-        if (!data.ok) {
-          showSesReportError(data.error || "Preview unavailable.");
-          return;
-        }
-        const box = document.getElementById("sesRepPreviewBox");
-        const title = document.getElementById("sesRepPreviewTitle");
-        const pre = document.getElementById("sesRepPreviewPre");
-        const dlLink = document.getElementById("sesRepPreviewDownloadLink");
-        const tblWrap = document.getElementById("sesRepPreviewTableWrap");
-        const modeBtn = document.getElementById("sesRepPreviewModeBtn");
-
-        sesRepPreviewCache = {
-          headers: Array.isArray(data.headers) ? data.headers : [],
-          rows: Array.isArray(data.preview_rows) ? data.preview_rows : [],
-          raw: data.raw_csv_preview || ""
-        };
-        sesRepPreviewMode = "table";
-
-        if (box) box.classList.remove("hidden");
-        if (title) title.textContent = `Preview: ${data.report?.filename || ""} (${data.report?.record_count ?? 0} rows)`;
-        if (dlLink) dlLink.href = `/api/ses-reports/file/${reportId}`;
-        if (pre) {
-          pre.textContent = sesRepPreviewCache.raw || "No rows in report.";
-          pre.classList.add("hidden");
-        }
-        if (tblWrap) tblWrap.classList.remove("hidden");
-        if (modeBtn) modeBtn.textContent = "📄 Raw CSV";
-        const searchEl = document.getElementById("sesRepPreviewSearch");
-        if (searchEl) searchEl.value = "";
-
-        renderSesPreviewTable();
-        box?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      } catch (err) {
-        showSesReportError(err?.message || "Preview error.");
-      }
-    }
-
-    async function downloadSesBulkZip() {
-      const ids = getCheckedGeneratedReportIds();
-      try {
-        const resp = await fetch("/api/ses-reports/bulk-zip", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ report_ids: ids })
-        });
-        if (!resp.ok) {
-          const errObj = await resp.json().catch(() => ({}));
-          showSesReportError(errObj.error || "ZIP export failed.");
-          return;
-        }
-        const blob = await resp.blob();
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = `AWS_SES_Reports_Bundle_${new Date().toISOString().slice(0, 10)}.zip`;
-        a.click();
-        showSesReportError("");
-      } catch (err) {
-        showSesReportError(err?.message || "ZIP download failed.");
-      }
-    }
-
-    function toggleSesMailSetupPanel() {
-      const panel = document.getElementById("sesRepMailSetupPanel");
-      if (panel) panel.classList.toggle("hidden");
-    }
-
-    function toggleSesGuideBook(forceOpen = null) {
-      const det = document.getElementById("sesRepGuideBookDetails");
-      if (!det) return;
-      det.open = forceOpen === null ? !det.open : Boolean(forceOpen);
-      if (det.open) det.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }
-
-    async function copySesIamPolicy() {
-      const pre = document.getElementById("sesIamPolicyJsonPre");
-      const btn = document.getElementById("btnCopySesPolicy");
-      if (!pre) return;
-      try {
-        await navigator.clipboard.writeText(pre.textContent || "");
-        if (btn) {
-          const orig = btn.textContent;
-          btn.textContent = "✅ Policy Copied!";
-          setTimeout(() => { btn.textContent = orig; }, 2000);
-        }
-      } catch {
-        const range = document.createRange();
-        range.selectNodeContents(pre);
-        const sel = window.getSelection();
-        sel?.removeAllRanges();
-        sel?.addRange(range);
-      }
-    }
-
-    async function loadSesEmailSettings() {
-      try {
-        const resp = await fetch("/api/ses-reports/email-settings");
-        const data = await resp.json();
-        if (!data || !data.ok || !data.settings) return;
-        const s = data.settings;
-        const modeEl = document.getElementById("sesMailMode");
-        const fromEl = document.getElementById("sesRepHistoryFromEmail");
-        const hostEl = document.getElementById("sesMailHost");
-        const portEl = document.getElementById("sesMailPort");
-        const userEl = document.getElementById("sesMailUser");
-        const passEl = document.getElementById("sesMailPass");
-        const statEl = document.getElementById("sesRepMailSetupStatus");
-        if (modeEl && s.mode) modeEl.value = s.mode;
-        if (fromEl && s.from_email) fromEl.value = s.from_email;
-        if (hostEl && s.smtp_host) hostEl.value = s.smtp_host;
-        if (portEl && s.smtp_port) portEl.value = String(s.smtp_port);
-        if (userEl && s.smtp_user) userEl.value = s.smtp_user;
-        if (passEl && s.has_smtp_pass) passEl.placeholder = "•••••••• (saved in DB)";
-        if (statEl) {
-          if (s.smtp_host) statEl.textContent = `Saved SMTP: ${s.smtp_host}:${s.smtp_port}`;
-          else statEl.textContent = "Using Selected AWS SES Account (Auto verified identity)";
-        }
-      } catch {}
-    }
-
-    async function saveSesEmailSettings() {
-      const mode = document.getElementById("sesMailMode")?.value || "auto";
-      const from_email = (document.getElementById("sesRepHistoryFromEmail")?.value || "").trim();
-      const smtp_host = (document.getElementById("sesMailHost")?.value || "").trim();
-      const smtp_port = Number(document.getElementById("sesMailPort")?.value || 587);
-      const smtp_user = (document.getElementById("sesMailUser")?.value || "").trim();
-      const smtp_pass = document.getElementById("sesMailPass")?.value || "";
-      try {
-        const resp = await fetch("/api/ses-reports/email-settings", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ mode, from_email, smtp_host, smtp_port, smtp_user, smtp_pass })
-        });
-        const data = await resp.json();
-        if (!resp.ok || !data.ok) {
-          showSesHistoryEmailNotice("error", `❌ ${data.error || "Failed to save mail settings."}`);
-          return;
-        }
-        showSesHistoryEmailNotice("success", `✅ ${data.message || "Mail settings saved in dashboard database."}`);
-        loadSesEmailSettings();
-      } catch (err) {
-        showSesHistoryEmailNotice("error", `❌ ${err?.message || "Failed to save mail settings."}`);
-      }
-    }
-
-    async function sendSelectedSesReportsEmail(source = "history") {
-      const histEl = document.getElementById("sesRepHistoryEmails");
-      const topEl = document.getElementById("sesRepShareEmails");
-      const recipients = ((source === "top" ? topEl?.value : histEl?.value) || histEl?.value || topEl?.value || "").trim();
-      const fromEmail = (document.getElementById("sesRepHistoryFromEmail")?.value || "").trim();
-      const ids = getCheckedGeneratedReportIds();
-      if (!ids.length) {
-        const msg = "Select at least one generated report checkbox to send via email.";
-        showSesHistoryEmailNotice("error", `❌ ${msg}`);
-        showSesReportError(msg);
-        return;
-      }
-      if (!recipients) {
-        const msg = "Enter at least one recipient email address before sending.";
-        showSesHistoryEmailNotice("error", `❌ ${msg}`);
-        showSesReportError(msg);
-        (source === "top" ? topEl : histEl)?.focus();
-        return;
-      }
-
-      const btn = document.getElementById("btnSesHistorySendEmail");
-      const origTxt = btn ? btn.textContent : "";
-      if (btn) { btn.disabled = true; btn.textContent = "⏳ Sending..."; }
-      showSesHistoryEmailNotice("info", `⏳ Sending ${ids.length} selected report(s) to ${recipients}...`);
-
-      try {
-        const resp = await fetch("/api/ses-reports/send-email", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            recipients,
-            report_ids: ids,
-            from_email: fromEmail,
-            accounts: getSelectedSesMultiAccounts()
-          })
-        });
-        const data = await resp.json();
-        if (!resp.ok || !data.ok) {
-          const errMsg = data.error || data.message || "Email delivery failed.";
-          showSesHistoryEmailNotice("error", `❌ ${errMsg}`);
-          showSesReportError(errMsg);
-          return;
-        }
-        showSesReportError("");
-        showSesHistoryEmailNotice("success", `✅ ${data.message || `Sent ${ids.length} selected report(s) successfully.`}`);
-      } catch (err) {
-        const errMsg = err?.message || "Email request failed.";
-        showSesHistoryEmailNotice("error", `❌ ${errMsg}`);
-        showSesReportError(errMsg);
-      } finally {
-        if (btn) { btn.disabled = false; btn.textContent = origTxt; }
-      }
-    }
-
-    function resetSesScheduleForm() {
-      document.getElementById("sesSchedEditingId").value = "";
-      document.getElementById("sesSchedDate").value = new Date().toISOString().slice(0, 10);
-      document.getElementById("sesSchedTime12").value = "12:15 AM";
-      document.getElementById("sesSchedFreq").value = "Daily";
-      document.getElementById("sesSchedEmails").value = "";
-      document.getElementById("sesSchedAutoEmail").checked = true;
-    }
-
-    function editSesSchedule(schedId) {
-      const sc = sesRepSchedulesCache.find(x => Number(x.id) === Number(schedId));
-      if (!sc) return;
-      document.getElementById("sesSchedEditingId").value = String(sc.id);
-      if (sc.schedule_date) document.getElementById("sesSchedDate").value = sc.schedule_date;
-      if (sc.time_12h) document.getElementById("sesSchedTime12").value = sc.time_12h;
-      if (sc.frequency) document.getElementById("sesSchedFreq").value = sc.frequency;
-      document.getElementById("sesSchedEmails").value = sc.recipient_emails || "";
-      document.getElementById("sesSchedAutoEmail").checked = Boolean(sc.auto_email);
-    }
-
-    async function saveSesSchedule(runNow = false) {
-      const schedId = (document.getElementById("sesSchedEditingId")?.value || "").trim();
-      const fromDate = document.getElementById("sesRepStartDate")?.value || new Date().toISOString().slice(0, 10);
-      const toDate = document.getElementById("sesRepEndDate")?.value || fromDate;
-      const dashAccName = (document.getElementById("sesRepDashAccountName")?.value || "Super_Admin").trim();
-
-      try {
-        const resp = await fetch("/api/ses-reports/schedules", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            id: schedId ? Number(schedId) : null,
-            accounts: getSelectedSesMultiAccounts(),
-            dashboard_account_name: dashAccName,
-            from_date: fromDate,
-            to_date: toDate,
-            schedule_date: document.getElementById("sesSchedDate")?.value || new Date().toISOString().slice(0, 10),
-            time_12h: (document.getElementById("sesSchedTime12")?.value || "12:15 AM").trim(),
-            frequency: document.getElementById("sesSchedFreq")?.value || "Daily",
-            categories: getSelectedSesCategories(),
-            recipient_emails: (document.getElementById("sesSchedEmails")?.value || "").trim(),
-            auto_email: Boolean(document.getElementById("sesSchedAutoEmail")?.checked),
-            run_now: runNow
-          })
-        });
-        const data = await resp.json();
-        if (!data.ok) {
-          showSesReportError(data.error || "Failed to save schedule.");
-          return;
-        }
-        showSesReportError("");
-        resetSesScheduleForm();
-        renderGeneratedReportsTable(data.reports || []);
-        renderSesSchedulesTable(data.schedules || []);
-      } catch (err) {
-        showSesReportError(err?.message || "Schedule save error.");
-      }
-    }
-
-    async function togglePauseSesSchedule(schedId) {
-      try {
-        const resp = await fetch(`/api/ses-reports/schedules/${schedId}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ toggle_pause: true })
-        });
-        const data = await resp.json();
-        if (data.ok) {
-          renderGeneratedReportsTable(data.reports || []);
-          renderSesSchedulesTable(data.schedules || []);
-        }
-      } catch {}
-    }
-
-    async function deleteSesSchedule(schedId) {
-      try {
-        const resp = await fetch(`/api/ses-reports/schedules/${schedId}`, { method: "DELETE" });
-        const data = await resp.json();
-        if (data.ok) {
-          renderGeneratedReportsTable(data.reports || []);
-          renderSesSchedulesTable(data.schedules || []);
-        }
-      } catch {}
     }
 
     // =========================================================================
