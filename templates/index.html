@@ -4577,8 +4577,10 @@
 
       const names = { light: "Light", dark: "Dark", darkblue: "Dark Blue" };
       const next = THEME_ORDER[(THEME_ORDER.indexOf(theme) + 1) % THEME_ORDER.length];
+      const icons = { light: "☀️", dark: "🌙", darkblue: "🌊" };
       document.querySelectorAll(".theme-toggle-btn").forEach(btn => {
-        btn.title = `Mode: ${names[theme] || theme} — click for ${names[next]}`;
+        btn.textContent = icons[theme] || "☀️";
+        btn.title = `Mode: ${names[theme] || theme} — click for ${names[next]} ${icons[next]}`;
         btn.setAttribute("aria-label", btn.title);
       });
 
@@ -9531,8 +9533,8 @@
       {
         tab: "home",
         selector: "#home-theme-toggle-btn",
-        title: "☀️ One-Click Mode Button (Light / Dark / Dark Blue)",
-        desc: "Click the ☀️ button to move to the next mode: Light → Dark → Dark Blue. Hover it to see the current mode. Your chosen theme persists automatically across all 17 workspace tabs.",
+        title: "☀️🌙🌊 One-Click Mode Button (Light / Dark / Dark Blue)",
+        desc: "The mode button shows ☀️ (Light), 🌙 (Dark) or 🌊 (Dark Blue). Click it to move to the next mode: Light → Dark → Dark Blue. Your chosen theme persists automatically across all 17 workspace tabs.",
         tip: "💡 Click 'Take Interactive Tour' anytime from the Home bar or Workspace header to replay this guide."
       },
       {

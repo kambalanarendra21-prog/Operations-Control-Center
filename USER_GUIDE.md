@@ -42,7 +42,7 @@ After starting, hard-refresh Chrome with **`Ctrl + Shift + R`**.
 ## Navigation & Core Controls (Home Dashboard + Layout)
 
 - **Top Navigation Tabs:** Switch between **`🏠 Home`** and **Tabs 1–18** at any time.
-- **Mode Button (☀️, Top-Right):** Click the sun button to move to the next mode: **`Light`** → **`Dark`** → **`Dark Blue`**. Hover it to see the current mode. Your choice is saved in browser `localStorage`.
+- **Mode Button (Top-Right):** Shows ☀️ in Light, 🌙 in Dark and 🌊 in Dark Blue. Click it to move to the next mode: **`Light`** → **`Dark`** → **`Dark Blue`**. Your choice is saved in browser `localStorage`.
 - **Tour Guide (`🎯 Tour Guide`):** Walks first-time users through the main UI sections interactively.
 - **Right-Hand Saved Account Sidebars:** Credentials saved here (Cloudflare, Dynadot, S3, Postmaster, Yahoo, SES, Google Workspace, GoDaddy, Namecheap) are persisted in local SQLite (`jobs.db`) and restored automatically across refreshes.
   - **Multi-Account Auto-Routing:** You can save **multiple Cloudflare tokens**. Cloudflare tabs search across **all saved Cloudflare accounts** automatically to match each domain's zone.
