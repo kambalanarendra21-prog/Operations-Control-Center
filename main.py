@@ -530,11 +530,23 @@ def build_resilient_session(headers: Optional[dict] = None) -> requests.Session:
 SHARED_HTTP = build_resilient_session()
 
 
-def create_session(api_token: str) -> requests.Session:
-    return build_resilient_session({
-        "Authorization": f"Bearer {api_token.strip()}",
+def _extract_cf_auth_headers(cred: str) -> dict:
+    tok = (cred or "").strip()
+    if ":" in tok and "@" in tok.split(":", 1)[0]:
+        email, gkey = tok.split(":", 1)
+        return {
+            "X-Auth-Email": email.strip(),
+            "X-Auth-Key": gkey.strip(),
+            "Content-Type": "application/json",
+        }
+    return {
+        "Authorization": f"Bearer {tok}",
         "Content-Type": "application/json",
-    })
+    }
+
+
+def create_session(api_token: str) -> requests.Session:
+    return build_resilient_session(_extract_cf_auth_headers(api_token))
 
 
 def sse_response(generator):
@@ -1101,22 +1113,91 @@ async def sync_saved_accounts(request: Request):
 
 
 @app.post("/api/accounts")
-async def list_cf_accounts(request: Request, api_token: str = Form(""), cf_key_id: str = Form("")):
+async def list_cf_accounts(request: Request, api_token: str = Form(""), api_tokens: str = Form("[]"), tokens_json: str = Form("[]"), cf_key_id: str = Form("")):
     user, _ = check_tab_permission(request)
+    body_tokens: list[str] = []
+    if "application/json" in (request.headers.get("content-type") or "").lower():
+        try:
+            j = await request.json()
+            if isinstance(j, dict):
+                if j.get("api_token"):
+                    api_token = str(j.get("api_token") or "")
+                if j.get("cf_key_id"):
+                    cf_key_id = str(j.get("cf_key_id") or "")
+                if isinstance(j.get("api_tokens"), list):
+                    body_tokens = [str(t or "").strip() for t in j["api_tokens"] if str(t or "").strip()]
+        except Exception:
+            pass
+    for raw_list_str in (api_tokens, tokens_json):
+        if raw_list_str and raw_list_str != "[]":
+            try:
+                arr = json.loads(raw_list_str)
+                if isinstance(arr, list):
+                    for t in arr:
+                        ts = str(t or "").strip()
+                        if ts and ts not in body_tokens:
+                            body_tokens.append(ts)
+            except Exception:
+                pass
+
     sec, _ = resolve_saved_key_secret(user, "cf", cf_key_id, {"token": api_token})
-    token = (sec.get("token") or api_token or "").strip() or DEFAULT_TOKEN
-    if not token:
+    primary_tok = (sec.get("token") or api_token or "").strip() or DEFAULT_TOKEN
+
+    candidate_tokens: list[str] = []
+    for tok in [primary_tok, *body_tokens]:
+        t = (tok or "").strip()
+        if t and t not in candidate_tokens:
+            candidate_tokens.append(t)
+
+    if not candidate_tokens:
+        try:
+            for item in _load_saved_accounts_grouped().get("cf", []):
+                t = str(item.get("token") or "").strip()
+                if t and t not in candidate_tokens:
+                    candidate_tokens.append(t)
+        except Exception:
+            pass
+
+    if not candidate_tokens:
         return {"success": False, "error": "Missing Cloudflare API Token"}
-    try:
-        s = create_session(token)
-        r = s.get("https://api.cloudflare.com/client/v4/accounts", params={"per_page": 50}, timeout=TIMEOUT).json()
-        if not r.get("success"):
-            err_msg = (r.get("errors") or [{}])[0].get("message", "Failed to load accounts")
-            return {"success": False, "error": err_msg}
-        accounts = [{"id": a["id"], "name": a["name"]} for a in r.get("result", [])]
+
+    accounts_by_id: dict[str, str] = {}
+    errors: list[str] = []
+    for tok in candidate_tokens[:10]:
+        try:
+            s = create_session(tok)
+            r = s.get("https://api.cloudflare.com/client/v4/accounts", params={"per_page": 50}, timeout=TIMEOUT).json()
+            if r.get("success") and isinstance(r.get("result"), list) and r["result"]:
+                for a in r["result"]:
+                    aid = str(a.get("id") or "").strip()
+                    if aid and aid not in accounts_by_id:
+                        accounts_by_id[aid] = str(a.get("name") or aid).strip()
+                continue
+
+            # Fallback for Zone-scoped tokens lacking Account:Read permission
+            zr = s.get("https://api.cloudflare.com/client/v4/zones", params={"per_page": 50}, timeout=TIMEOUT).json()
+            if zr.get("success") and isinstance(zr.get("result"), list) and zr["result"]:
+                for z in zr["result"]:
+                    acc = z.get("account") or {}
+                    aid = str(acc.get("id") or "").strip()
+                    if aid and aid not in accounts_by_id:
+                        accounts_by_id[aid] = str(acc.get("name") or aid).strip()
+                continue
+
+            err_msg = (
+                (r.get("errors") or [{}])[0].get("message")
+                or (zr.get("errors") or [{}])[0].get("message")
+                or "Failed to load accounts"
+            )
+            if err_msg not in errors:
+                errors.append(str(err_msg))
+        except Exception as e:
+            errors.append(str(e))
+
+    accounts = [{"id": aid, "name": name} for aid, name in accounts_by_id.items()]
+    if accounts:
         return {"success": True, "accounts": accounts}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
+    return {"success": False, "error": errors[0] if errors else "No accounts found"}
 
 
 # ==========================================
@@ -2929,6 +3010,16 @@ def parse_yahoo_cookie_and_csrf(raw_cookie: str, raw_csrf: str = ""):
 @app.post("/api/yahoo-fetch-unverified")
 async def yahoo_fetch_unverified(request: Request, yahoo_cookie: str = Form(""), yahoo_key_id: str = Form("")):
     user, _ = check_tab_permission(request, required_tab="ysh")
+    if "application/json" in (request.headers.get("content-type") or "").lower():
+        try:
+            j = await request.json()
+            if isinstance(j, dict):
+                if j.get("yahoo_cookie"):
+                    yahoo_cookie = str(j.get("yahoo_cookie") or "")
+                if j.get("yahoo_key_id"):
+                    yahoo_key_id = str(j.get("yahoo_key_id") or "")
+        except Exception:
+            pass
     y_sec, _ = resolve_saved_key_secret(user, "yahoo", yahoo_key_id, {"cookie": yahoo_cookie})
     y_cookie, y_headers = parse_yahoo_cookie_and_csrf(y_sec.get("cookie") or yahoo_cookie)
     if not y_cookie:

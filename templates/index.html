@@ -4339,6 +4339,12 @@
       applyTabButtonColors(tabId);
 
       if (tabId === "jobs") loadSavedJobs();
+      if (tabId === "prov" && !document.getElementById("provAccountSelect")?.value) {
+        loadCfAccountsIntoSelect("provAccountSelect", true);
+      }
+      if (tabId === "dyna" && !document.getElementById("dynaCfAccountSelect")?.value) {
+        loadCfAccountsIntoSelect("dynaCfAccountSelect", true);
+      }
       if (tabId === "renew") alignRenewResultsSlot();
       if (tabId === "gws") alignGwsResultsSlot();
       if (tabId === "sesreports") {
@@ -4575,8 +4581,15 @@
         if (typeof renderSesMultiAccountSelector === "function") {
           renderSesMultiAccountSelector();
         }
-        if (localStorage.getItem("occ_active_tab") === "sesreports" && typeof loadSesReports === "function") {
+        const activeTab = localStorage.getItem("occ_active_tab");
+        if (activeTab === "sesreports" && typeof loadSesReports === "function") {
           loadSesReports(true);
+        }
+        if (activeTab === "prov" && typeof loadCfAccountsIntoSelect === "function") {
+          loadCfAccountsIntoSelect("provAccountSelect", true);
+        }
+        if (activeTab === "dyna" && typeof loadCfAccountsIntoSelect === "function") {
+          loadCfAccountsIntoSelect("dynaCfAccountSelect", true);
         }
       } catch {}
     }
@@ -4709,9 +4722,16 @@
       el._hideTimer = setTimeout(() => { el.textContent = ""; }, 4000);
     }
 
+    function refreshActiveTabCfAccountDropdown() {
+      const activeTab = localStorage.getItem("occ_active_tab");
+      if (activeTab === "prov") loadCfAccountsIntoSelect("provAccountSelect", true);
+      if (activeTab === "dyna") loadCfAccountsIntoSelect("dynaCfAccountSelect", true);
+    }
+
     function selectCfAccount(val) {
       localStorage.setItem("occ_cf_selected_idx", val);
       renderAllCfBars();
+      refreshActiveTabCfAccountDropdown();
     }
 
     function saveCfAccountFromBar(btn) {
@@ -4738,6 +4758,7 @@
         flashSavedStatus(st, `✅ Saved "${finalLabel}"`);
       });
       syncAccountsToServer("cf", accounts);
+      refreshActiveTabCfAccountDropdown();
     }
 
     function deleteSelectedCfAccount() {
@@ -4749,6 +4770,7 @@
       localStorage.setItem("occ_cf_selected_idx", "ALL");
       renderAllCfBars();
       syncAccountsToServer("cf", accounts);
+      refreshActiveTabCfAccountDropdown();
     }
 
     function saveServiceCred(serviceKey) {
@@ -6477,21 +6499,35 @@
       }
     }
 
-    async function loadCfAccountsIntoSelect(selectId) {
+    async function loadCfAccountsIntoSelect(selectId, silentIfNoToken = false) {
       const sel = document.getElementById(selectId);
       if (!sel) return;
+      const prevVal = sel.value || "";
+      const typedTok = (sel.closest(".tab-panel")?.querySelector(".cf-token-inp")?.value || "").trim();
+      const activeToks = getActiveCfTokens();
+      const allToks = typedTok ? [typedTok, ...activeToks.filter(t => t !== typedTok)] : activeToks;
+      if (silentIfNoToken && !allToks.length) {
+        return;
+      }
       sel.innerHTML = `<option value="">Loading accounts...</option>`;
       try {
         const res = await fetch("/api/accounts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ api_token: getActiveCfTokens()[0] || "" })
+          body: JSON.stringify({
+            api_token: allToks[0] || "",
+            api_tokens: allToks
+          })
         });
         const data = await res.json();
-        const accts = data.accounts || [];
-        sel.innerHTML = accts.length
-          ? accts.map(a => `<option value="${a.id}">${a.name} (${a.id.slice(0, 8)}...)</option>`).join("")
-          : `<option value="">-- No Accounts Found --</option>`;
+        const accts = Array.isArray(data.accounts) ? data.accounts : [];
+        if (accts.length) {
+          sel.innerHTML = accts.map(a => `<option value="${a.id}">${a.name} (${a.id.slice(0, 8)}...)</option>`).join("");
+          if (prevVal && accts.some(a => a.id === prevVal)) sel.value = prevVal;
+        } else {
+          const errMsg = (data.error || "No Accounts Found").slice(0, 65);
+          sel.innerHTML = `<option value="">-- ${errMsg} --</option>`;
+        }
       } catch {
         sel.innerHTML = `<option value="">-- Failed to Load --</option>`;
       }
