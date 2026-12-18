@@ -1256,6 +1256,7 @@ async def bulk_dns(
     dry_run: str = Form(""),
     request_delay_ms: int = Form(0),
     specified_delete_json: str = Form("[]"),
+    delete_csv_json: str = Form("[]"),
     api_token: str = Form(""),
     tokens_json: str = Form("[]"),
     tokens: str = Form("[]"),
@@ -1286,11 +1287,6 @@ async def bulk_dns(
             seen_doms.add(d)
             domains.append(d)
 
-    if not domains:
-        async def err_doms():
-            yield f"data: {json.dumps({'error': 'Enter at least one valid domain.'})}\n\n"
-        return sse_response(err_doms())
-
     is_proxied = proxied == "true"
     is_dry_run = dry_run == "true"
     prio_val = int(priority) if priority.strip().isdigit() else None
@@ -1299,6 +1295,34 @@ async def bulk_dns(
         spec_rules = [r for r in json.loads(specified_delete_json or "[]") if (r.get("type") or "").strip()]
     except Exception:
         spec_rules = []
+    try:
+        csv_del_rules = [r for r in json.loads(delete_csv_json or "[]") if isinstance(r, dict) and (r.get("type") or "").strip()]
+    except Exception:
+        csv_del_rules = []
+
+    grouped_csv_rules: Optional[dict[str, list[dict]]] = None
+    if action == "delete_csv":
+        if not csv_del_rules:
+            async def err_csv_del():
+                yield f"data: {json.dumps({'error': 'Upload a CSV file with at least one DNS record to delete.'})}\n\n"
+            return sse_response(err_csv_del())
+        if any((r.get("domain") or "").strip() for r in csv_del_rules):
+            grouped_csv_rules = {}
+            for r in csv_del_rules:
+                raw_dom = str(r.get("domain") or "").strip().lower()
+                d = raw_dom.removeprefix("https://").removeprefix("http://").split("/")[0].split(":")[0].rstrip(".")
+                if d and "." in d:
+                    grouped_csv_rules.setdefault(d, []).append(r)
+            domains = list(grouped_csv_rules.keys())
+            if not domains:
+                async def err_csv_doms():
+                    yield f"data: {json.dumps({'error': 'No valid domains found in the uploaded CSV.'})}\n\n"
+                return sse_response(err_csv_doms())
+
+    if not domains:
+        async def err_doms():
+            yield f"data: {json.dumps({'error': 'Enter at least one valid domain.'})}\n\n"
+        return sse_response(err_doms())
 
     if action in ("delete_specified", "replace_specified", "add_specified") and not spec_rules:
         verb = "delete" if action == "delete_specified" else "apply"
@@ -1343,12 +1367,17 @@ async def bulk_dns(
             if not zone_id or dom_session is None:
                 return {"index": idx, "total": total, "domain": dom, "account": "-", "target": f"{rtype_up} ({name})", "result": "CF Zone Not Found", "extra": "-", "ok": False}
 
-            if action == "delete_specified":
-                target_label = ", ".join(f"{r.get('type','').upper()} {_expand_dom_vars(r.get('name') or '@', root)}" for r in spec_rules)
+            if action in ("delete_specified", "delete_csv"):
+                rules_for_dom = (
+                    grouped_csv_rules.get(dom, [])
+                    if (action == "delete_csv" and grouped_csv_rules is not None)
+                    else (csv_del_rules if action == "delete_csv" else spec_rules)
+                )
+                target_label = ", ".join(f"{r.get('type','').upper()} {_expand_dom_vars(r.get('name') or '@', root)}" for r in rules_for_dom)
                 if is_dry_run:
                     preview_lines = []
                     match_total = 0
-                    for rule in spec_rules:
+                    for rule in rules_for_dom:
                         r_t, r_n, r_c = _spec_rule_parts(rule, root)
                         try:
                             all_recs, matches = find_dns_delete_matches(dom_session, zone_id, root, r_t, r_n, r_c)
@@ -1370,7 +1399,7 @@ async def bulk_dns(
 
                 results_msgs = []
                 all_ok = True
-                for rule in spec_rules:
+                for rule in rules_for_dom:
                     r_t, r_n, r_c = _spec_rule_parts(rule, root)
                     ok_r, msg_r = manage_dns_record(dom_session, zone_id, root, "delete", r_t, r_n, r_c)
                     results_msgs.append(msg_r)
@@ -1382,7 +1411,7 @@ async def bulk_dns(
                     "index": idx, "total": total, "domain": dom, "account": acc,
                     "target": target_label,
                     "result": " | ".join(results_msgs),
-                    "extra": f"{len(spec_rules)} rule(s)",
+                    "extra": f"{len(rules_for_dom)} rule(s)",
                     "ok": all_ok,
                 }
 

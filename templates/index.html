@@ -806,6 +806,7 @@
 
       <form id="form-dns" onsubmit="event.preventDefault(); syncBulkDnsSpecInput(); submitTabForm('dns', '/api/bulk-dns');" class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-5">
         <input type="hidden" id="dnsSpecifiedDeleteInput" name="specified_delete_json" value="[]" />
+        <input type="hidden" id="dnsDeleteCsvJsonInput" name="delete_csv_json" value="[]" />
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
           <div class="min-w-0">
             <h3 class="text-base font-bold text-orange-400">☁️ 1. Bulk Cloudflare DNS Manager</h3>
@@ -841,6 +842,7 @@
               <option value="add_specified">Add Multiple Records If Missing (Multi-Row)</option>
               <option value="delete">Delete Record (Single Rule)</option>
               <option value="delete_specified">Delete Specified DNS Records (Multi-Row)</option>
+              <option value="delete_csv">Delete Specified DNS Records (Upload CSV)</option>
             </select>
           </div>
 
@@ -918,6 +920,10 @@
               <p id="dnsSpecifiedDesc" class="text-[11px] text-slate-400">Only records matching <strong>Type + Host</strong> (+ optional Content) are deleted; unrelated records stay untouched. Content: <strong>blank = every record of that type/host</strong>, exact text = only that record, ending with <code class="font-mono">*</code> = starts-with (e.g. <code class="font-mono">v=spf1*</code>). Supports <code class="font-mono">{domain}</code>.</p>
             </div>
             <div class="flex items-center gap-2 shrink-0">
+              <label id="btnUploadSpecCsvWrap" class="hidden cursor-pointer px-3 py-1.5 rounded-lg bg-sky-500/20 border border-sky-500/40 text-xs font-bold text-sky-300 hover:bg-sky-500/30 transition whitespace-nowrap">
+                📤 Upload CSV
+                <input type="file" id="dnsSpecRuleCsvInput" accept=".csv,.txt" onchange="uploadDnsDeleteCsvFile(this, true)" class="hidden" />
+              </label>
               <button type="button" onclick="clearSpecifiedDnsRows()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-300 transition">🧹 Clear</button>
               <button type="button" onclick="addSpecifiedDnsRow()" class="px-3 py-1.5 rounded-lg bg-rose-500/20 border border-rose-500/40 text-xs font-bold text-rose-300 hover:bg-rose-500/30 transition">+ Add Record</button>
             </div>
@@ -940,21 +946,54 @@
           </div>
         </div>
 
+        <div id="dnsDeleteCsvPanel" class="hidden bg-slate-950/80 border border-rose-500/35 rounded-xl p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="text-xs font-bold text-rose-400">🗑️ Delete Specified DNS Records via CSV Upload</div>
+              <p class="text-[11px] text-slate-400 mt-0.5">Upload a CSV with <code class="font-mono">domain,type,name,content</code> (or an exported <strong>Scan CSV</strong>) to delete specific records per domain, or <code class="font-mono">type,name,content</code> to delete across Target Domains. Leave <code class="font-mono">content</code> blank to delete all records of that type/host, or end with <code class="font-mono">*</code> for prefix match (e.g. <code class="font-mono">v=spf1*</code>).</p>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <button type="button" onclick="downloadSampleDeleteDnsCsv()" class="px-3 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-xs font-bold text-rose-300 hover:bg-rose-500/25 transition whitespace-nowrap">⬇ Sample CSV</button>
+              <button type="button" onclick="clearDnsDeleteCsv()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-300 transition whitespace-nowrap">🧹 Clear</button>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-3">
+            <input type="file" id="dnsDeleteCsvFileInput" accept=".csv,.txt" onchange="uploadDnsDeleteCsvFile(this, false)" class="flex-1 min-w-[220px] bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-slate-200" />
+            <span id="dnsDeleteCsvBadge" style="background:#ffe4e6;border:1px solid #fda4af;color:#be123c;" class="font-mono text-[11px] font-bold px-2.5 py-1 rounded-full shrink-0">0 rules</span>
+          </div>
+          <div id="dnsDeleteCsvPreviewBox" class="hidden rounded-xl border border-slate-800 bg-slate-900 p-3 space-y-2 text-xs">
+            <div id="dnsDeleteCsvSummary" class="flex flex-wrap items-center justify-between gap-2 font-semibold text-rose-300"></div>
+            <div class="overflow-x-auto max-h-56">
+              <table class="w-full text-left font-mono text-[11px]">
+                <thead class="text-slate-400 border-b border-slate-800">
+                  <tr>
+                    <th class="py-1.5 px-2">Domain</th>
+                    <th class="py-1.5 px-2">Type</th>
+                    <th class="py-1.5 px-2">Host / Name</th>
+                    <th class="py-1.5 px-2">Content Match</th>
+                  </tr>
+                </thead>
+                <tbody id="dnsDeleteCsvPreviewTbody" class="divide-y divide-slate-800 text-slate-200"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
         <div class="space-y-2 min-w-0">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2 min-w-0">
+            <div id="dnsTargetDomainsLeft" class="flex items-center gap-2 min-w-0">
               <label for="dnsDomainsInput" class="text-xs font-bold uppercase tracking-wider text-slate-300 truncate">Target Domains (One per line — Unlimited)</label>
               <span id="dnsDomainsCount" data-domain-count="true" style="background:#ffedd5;border:1px solid #fdba74;color:#9a3412;" class="font-mono text-[11px] font-bold px-2.5 py-0.5 rounded-full shrink-0">0 domains</span>
             </div>
-            <div class="flex items-center gap-3 shrink-0">
+            <div class="flex items-center gap-3 shrink-0 ml-auto">
               <label class="flex items-center gap-1.5 text-xs text-amber-300 font-semibold cursor-pointer">
                 <input type="checkbox" name="dry_run" value="true" class="rounded" /> Dry-Run (Preview Only)
               </label>
-              <label class="cursor-pointer text-xs font-semibold px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition whitespace-nowrap">
+              <label id="dnsUploadDomainsWrap" class="cursor-pointer text-xs font-semibold px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition whitespace-nowrap">
                 Upload .txt/.csv
                 <input type="file" accept=".txt,.csv" onchange="uploadDnsDomainsFile(this)" class="hidden" />
               </label>
-              <button type="button" onclick="cleanTextareaDomains('dnsDomainsInput')" class="text-xs font-semibold px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-400 transition whitespace-nowrap">🧹 Clean &amp; Deduplicate</button>
+              <button id="dnsCleanDomainsBtn" type="button" onclick="cleanTextareaDomains('dnsDomainsInput')" class="text-xs font-semibold px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-400 transition whitespace-nowrap">🧹 Clean &amp; Deduplicate</button>
             </div>
           </div>
           <textarea id="dnsDomainsInput" name="domains_text" rows="6" placeholder="example.com&#10;sub.example.org" class="w-full min-w-0 bg-slate-950 border border-slate-700 rounded-xl p-3 font-mono text-xs text-slate-100 focus:border-orange-500 focus:outline-none"></textarea>
@@ -983,7 +1022,7 @@
           <div id="dnsScanResults" class="space-y-2"></div>
         </div>
 
-        <button type="submit" class="keep-white w-full py-3 rounded-xl font-extrabold text-sm text-white shadow-lg transition hover:opacity-95" style="background: linear-gradient(90deg, #f97316, #f59e0b);">
+        <button type="submit" id="btnSubmitDns" class="keep-white w-full py-3 rounded-xl font-extrabold text-sm text-white shadow-lg transition hover:opacity-95" style="background: linear-gradient(90deg, #f97316, #f59e0b);">
           🚀 Execute Bulk DNS (Ctrl + Enter)
         </button>
       </form>
@@ -5143,21 +5182,191 @@
       inputEl.value = "";
     };
 
+    function parseDnsDeleteCsvContent(rawText) {
+      const lines = String(rawText || "").replace(/^\uFEFF/, "").split(/\r?\n/).filter(l => l.trim());
+      if (!lines.length) return { error: "The CSV file is empty." };
+      const headers = parseCsvLineSimple(lines[0]).map(h => h.trim().toLowerCase().replace(/[^a-z0-9_]/g, ""));
+      const findCol = (...names) => names.map(n => headers.indexOf(n)).find(i => i >= 0) ?? -1;
+      const domIdx = findCol("domain", "domains", "domainname", "domain_name", "zone");
+      const typeIdx = findCol("type", "rtype", "recordtype", "record_type");
+      const nameIdx = findCol("name", "host", "hostname", "recordname", "record_name");
+      const contentIdx = findCol("content", "value", "target", "data", "recordcontent", "record_content");
+      const actionIdx = findCol("action", "mode");
+
+      if (typeIdx < 0 || nameIdx < 0) {
+        return { error: 'CSV header must include "type" and "name" (or "host"), plus optional "domain" and "content" columns.' };
+      }
+
+      const rules = [];
+      let skippedNonDelete = 0;
+      for (let i = 1; i < lines.length; i++) {
+        const cols = parseCsvLineSimple(lines[i]);
+        if (!cols.some(c => c.trim())) continue;
+        if (actionIdx >= 0) {
+          const act = (cols[actionIdx] || "").trim().toLowerCase();
+          if (act && !["delete", "del", "remove", "delete_specified"].includes(act)) {
+            skippedNonDelete++;
+            continue;
+          }
+        }
+        const rType = (cols[typeIdx] || "").trim().toUpperCase();
+        const rName = (cols[nameIdx] || "").trim() || "@";
+        const rContent = contentIdx >= 0 ? (cols[contentIdx] || "").trim() : "";
+        const rDomain = domIdx >= 0 ? (cols[domIdx] || "").trim().toLowerCase() : "";
+        if (!rType) continue;
+        if (domIdx >= 0 && !rDomain) continue;
+        rules.push({ domain: rDomain, type: rType, name: rName, content: rContent });
+      }
+      if (!rules.length && skippedNonDelete > 0) {
+        return { error: `Skipped ${skippedNonDelete} row(s) with non-delete actions. Set action=delete (or omit the action column).` };
+      }
+      return { rules, hasDomains: domIdx >= 0, skippedNonDelete, fileRowCount: lines.length - 1 };
+    }
+
+    function renderDnsDeleteCsvPreview(parsed, filename = "") {
+      const hidden = document.getElementById("dnsDeleteCsvJsonInput");
+      const badge = document.getElementById("dnsDeleteCsvBadge");
+      const box = document.getElementById("dnsDeleteCsvPreviewBox");
+      const sum = document.getElementById("dnsDeleteCsvSummary");
+      const tbody = document.getElementById("dnsDeleteCsvPreviewTbody");
+      if (!parsed || parsed.error) {
+        if (hidden) hidden.value = "[]";
+        if (badge) badge.textContent = "0 rules";
+        if (box) box.classList.remove("hidden");
+        if (sum) sum.innerHTML = `<span class="text-rose-400">${escSesHtml(parsed?.error || "Could not parse CSV.")}</span>`;
+        if (tbody) tbody.innerHTML = "";
+        updateBulkDnsFields();
+        return;
+      }
+      const rules = parsed.rules || [];
+      if (hidden) hidden.value = JSON.stringify(rules);
+      const uniqueDoms = new Set(rules.map(r => r.domain).filter(Boolean));
+      const typeCounts = {};
+      rules.forEach(r => { typeCounts[r.type] = (typeCounts[r.type] || 0) + 1; });
+      const typeStr = Object.entries(typeCounts).map(([k, v]) => `${k}:${v}`).join(", ");
+      if (badge) {
+        badge.textContent = parsed.hasDomains
+          ? `${rules.length} rule(s) • ${uniqueDoms.size} domain(s)`
+          : `${rules.length} rule(s) • uses Target Domains`;
+      }
+      if (box) box.classList.toggle("hidden", rules.length === 0);
+      if (sum) {
+        const skipNote = parsed.skippedNonDelete ? ` • ${parsed.skippedNonDelete} non-delete row(s) skipped` : "";
+        const scopeText = parsed.hasDomains
+          ? `across <strong>${uniqueDoms.size}</strong> domain(s) in CSV`
+          : `against <strong>Target Domains</strong> below`;
+        sum.innerHTML = `<span>${filename ? escSesHtml(filename) + ": " : ""}Parsed <strong>${rules.length}</strong> delete rule(s) ${scopeText} &bull; Types: ${escSesHtml(typeStr)}${escSesHtml(skipNote)}</span><span class="text-[11px] text-slate-400">Showing first ${Math.min(20, rules.length)} row(s)</span>`;
+      }
+      if (tbody) {
+        tbody.innerHTML = rules.slice(0, 20).map(r => `
+          <tr>
+            <td class="py-1.5 px-2 text-sky-300">${r.domain ? escSesHtml(r.domain) : '<span class="text-slate-500">(Target Domains)</span>'}</td>
+            <td class="py-1.5 px-2">${dnsTypeBadgeHtml(r.type)}</td>
+            <td class="py-1.5 px-2">${escSesHtml(r.name)}</td>
+            <td class="py-1.5 px-2 truncate max-w-[260px]">${r.content ? escSesHtml(r.content) : '<span class="text-slate-500">(any content)</span>'}</td>
+          </tr>`).join("");
+      }
+      updateBulkDnsFields();
+    }
+
+    window.uploadDnsDeleteCsvFile = function (inputEl, fromMultiRow = false) {
+      const file = inputEl?.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const parsed = parseDnsDeleteCsvContent(String(reader.result || ""));
+        if (parsed.error) {
+          if (fromMultiRow) {
+            alert(parsed.error);
+          } else {
+            renderDnsDeleteCsvPreview(parsed, file.name);
+          }
+          return;
+        }
+        if (fromMultiRow && !parsed.hasDomains) {
+          const rows = document.getElementById("dnsSpecifiedRows");
+          if (rows) {
+            rows.innerHTML = "";
+            parsed.rules.forEach(r => addSpecifiedDnsRow(r.type, r.name, r.content));
+            syncBulkDnsSpecInput();
+            showDnsDeleteToast(`Loaded ${parsed.rules.length} delete rule(s) from ${file.name}`);
+          }
+          return;
+        }
+        const actionEl = document.getElementById("dnsActionSelect");
+        if (actionEl && actionEl.value !== "delete_csv") {
+          actionEl.value = "delete_csv";
+        }
+        renderDnsDeleteCsvPreview(parsed, file.name);
+      };
+      reader.readAsText(file);
+      if (fromMultiRow) inputEl.value = "";
+    };
+
+    window.clearDnsDeleteCsv = function () {
+      const fi = document.getElementById("dnsDeleteCsvFileInput");
+      const hidden = document.getElementById("dnsDeleteCsvJsonInput");
+      const badge = document.getElementById("dnsDeleteCsvBadge");
+      const box = document.getElementById("dnsDeleteCsvPreviewBox");
+      if (fi) fi.value = "";
+      if (hidden) hidden.value = "[]";
+      if (badge) badge.textContent = "0 rules";
+      if (box) box.classList.add("hidden");
+      updateBulkDnsFields();
+    };
+
+    window.downloadSampleDeleteDnsCsv = function () {
+      const sample = [
+        "domain,type,name,content",
+        "example.com,TXT,@,v=spf1*",
+        "example.com,TXT,_dmarc,",
+        "example2.com,A,@,192.0.2.1",
+        "example2.com,CNAME,www,"
+      ].join("\n") + "\n";
+      const blob = new Blob(["\uFEFF" + sample], { type: "text/csv;charset=utf-8;" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "sample_delete_dns_records.csv";
+      a.click();
+    };
+
     function updateBulkDnsFields() {
       const action = document.getElementById("dnsActionSelect")?.value || "replace";
       const rtype = (document.getElementById("dnsRecordTypeSelect")?.value || "A").toUpperCase();
+      const isDelCsv = action === "delete_csv";
       const isDelSpecified = action === "delete_specified";
       const isWriteSpecified = action === "replace_specified" || action === "add_specified";
       const isSpecified = isDelSpecified || isWriteSpecified;
       const isDelete = action === "delete";
-      document.getElementById("dnsQuickPresetWrap")?.classList.toggle("md:col-span-2", isSpecified);
-      document.getElementById("dnsActionWrap")?.classList.toggle("md:col-span-2", isSpecified);
-      document.getElementById("dnsSingleTypeWrap")?.classList.toggle("hidden", isSpecified);
-      document.getElementById("dnsSingleNameWrap")?.classList.toggle("hidden", isSpecified);
-      document.getElementById("dnsSingleContentFields")?.classList.toggle("hidden", isSpecified);
+      let csvHasDomains = false;
+      if (isDelCsv) {
+        try {
+          const parsedCsv = JSON.parse(document.getElementById("dnsDeleteCsvJsonInput")?.value || "[]");
+          csvHasDomains = parsedCsv.length === 0 || parsedCsv.some(r => String(r.domain || "").trim() !== "");
+        } catch (_) { csvHasDomains = true; }
+      }
+      const hideTargetDomains = isDelCsv && csvHasDomains;
+      document.getElementById("dnsQuickPresetWrap")?.classList.toggle("md:col-span-2", isSpecified || isDelCsv);
+      document.getElementById("dnsActionWrap")?.classList.toggle("md:col-span-2", isSpecified || isDelCsv);
+      document.getElementById("dnsSingleTypeWrap")?.classList.toggle("hidden", isSpecified || isDelCsv);
+      document.getElementById("dnsSingleNameWrap")?.classList.toggle("hidden", isSpecified || isDelCsv);
+      document.getElementById("dnsSingleContentFields")?.classList.toggle("hidden", isSpecified || isDelCsv);
       document.getElementById("dnsSpecifiedBuilder")?.classList.toggle("hidden", !isSpecified);
+      document.getElementById("btnUploadSpecCsvWrap")?.classList.toggle("hidden", !isDelSpecified);
+      document.getElementById("dnsDeleteCsvPanel")?.classList.toggle("hidden", !isDelCsv);
       document.getElementById("dnsMultiWriteFooter")?.classList.toggle("hidden", !isWriteSpecified);
       document.getElementById("dnsDeleteHelperPanel")?.classList.toggle("hidden", !(isDelSpecified || isDelete));
+      document.getElementById("dnsTargetDomainsLeft")?.classList.toggle("hidden", hideTargetDomains);
+      document.getElementById("dnsUploadDomainsWrap")?.classList.toggle("hidden", hideTargetDomains);
+      document.getElementById("dnsCleanDomainsBtn")?.classList.toggle("hidden", hideTargetDomains);
+      document.getElementById("dnsDomainsInput")?.classList.toggle("hidden", hideTargetDomains);
+      document.getElementById("dnsScanHelperPanel")?.classList.toggle("hidden", hideTargetDomains);
+      const submitBtn = document.getElementById("btnSubmitDns");
+      if (submitBtn) {
+        submitBtn.textContent = isDelCsv
+          ? "🗑️ Delete Specified Records from CSV (Ctrl + Enter)"
+          : "🚀 Execute Bulk DNS (Ctrl + Enter)";
+      }
       const specBox = document.getElementById("dnsSpecifiedBuilder");
       const specTitle = document.getElementById("dnsSpecifiedTitle");
       const specDesc = document.getElementById("dnsSpecifiedDesc");
@@ -6631,14 +6840,41 @@
       fd.forEach((v, k) => { payload[k] = v; });
 
       if (tabId === "dns") {
-        if (!cleanDomainList(String(payload.domains_text || "")).length) {
-          alert("Enter at least one valid target domain.");
-          return;
-        }
-        if ((payload.action === "replace" || payload.action === "add_if_missing") && !String(payload.content || "").trim()) {
-          alert("Enter Record Content / Target before executing.");
-          document.getElementById("dnsContentInput")?.focus();
-          return;
+        if (payload.action === "delete_csv") {
+          const csvRules = JSON.parse(document.getElementById("dnsDeleteCsvJsonInput")?.value || "[]");
+          if (!csvRules.length) {
+            alert("Upload a CSV file with DNS records to delete first.");
+            return;
+          }
+          const hasCsvDoms = csvRules.some(r => String(r.domain || "").trim() !== "");
+          if (!hasCsvDoms && !cleanDomainList(String(payload.domains_text || "")).length) {
+            alert("Your CSV has no 'domain' column — enter at least one valid target domain.");
+            return;
+          }
+          const isDry = payload.dry_run === "true";
+          const domCount = hasCsvDoms
+            ? new Set(csvRules.map(r => r.domain).filter(Boolean)).size
+            : cleanDomainList(String(payload.domains_text || "")).length;
+          const previewLines = csvRules.slice(0, 8).map(r => {
+            const cTxt = r.content ? (r.content.endsWith("*") ? `prefix "${r.content.slice(0, -1)}"` : `"${r.content}"`) : "ANY content";
+            return `  • ${r.domain ? r.domain + " — " : ""}${r.type} at "${r.name}" (${cTxt})`;
+          });
+          if (csvRules.length > 8) previewLines.push(`  …and ${csvRules.length - 8} more rule(s)`);
+          const head = isDry
+            ? `DRY-RUN (nothing is deleted). Preview ${csvRules.length} CSV delete rule(s) across ${domCount} domain(s)?`
+            : `DELETE ${csvRules.length} specified DNS record rule(s) from CSV across ${domCount} domain(s)?`;
+          if (!confirm(`${head}\n\n${previewLines.join("\n")}`)) return;
+          payload.delete_csv_json = JSON.stringify(csvRules);
+        } else {
+          if (!cleanDomainList(String(payload.domains_text || "")).length) {
+            alert("Enter at least one valid target domain.");
+            return;
+          }
+          if ((payload.action === "replace" || payload.action === "add_if_missing") && !String(payload.content || "").trim()) {
+            alert("Enter Record Content / Target before executing.");
+            document.getElementById("dnsContentInput")?.focus();
+            return;
+          }
         }
       }
 
@@ -6701,6 +6937,9 @@
           retryFd.append("api_tokens_json", JSON.stringify(tokens));
           if (payload.specified_delete_json) {
             retryFd.append("specified_delete_json", payload.specified_delete_json);
+          }
+          if (payload.delete_csv_json) {
+            retryFd.append("delete_csv_json", payload.delete_csv_json);
           }
           res = await fetch(endpoint, { method: "POST", body: retryFd });
           data = await parseApiResponse(res);
@@ -8501,6 +8740,14 @@
       return `${yr}-${mo}-${dy}`;
     }
 
+    function formatUtcYmd(d = new Date(), offsetDays = 0) {
+      const u = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + Number(offsetDays || 0)));
+      const yr = u.getUTCFullYear();
+      const mo = String(u.getUTCMonth() + 1).padStart(2, "0");
+      const dy = String(u.getUTCDate()).padStart(2, "0");
+      return `${yr}-${mo}-${dy}`;
+    }
+
     function fmtSesNum(n) {
       return Number(n || 0).toLocaleString("en-US");
     }
@@ -9221,12 +9468,12 @@
     }
 
     function initSesReportsTab() {
-      const today = formatLocalYmd(new Date());
+      const todayUtc = formatUtcYmd(new Date(), 0);
       const sEl = document.getElementById("sesRepStartDate");
       const eEl = document.getElementById("sesRepEndDate");
-      if (sEl && !sEl.value) sEl.value = today;
-      if (eEl && !eEl.value) eEl.value = today;
-      if (sEl && eEl && sEl.value === today && eEl.value === today) {
+      if (sEl && !sEl.value) sEl.value = todayUtc;
+      if (eEl && !eEl.value) eEl.value = todayUtc;
+      if (sEl && eEl && sEl.value === todayUtc && eEl.value === todayUtc) {
         updateActiveSesRangeHighlight("today");
       }
       renderSesMultiAccountSelector();
@@ -9236,35 +9483,29 @@
 
     function applySesQuickRange(preset) {
       const now = new Date();
-      const endLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      const endStr = formatLocalYmd(endLocal);
-      let startStr = endStr;
+      let startStr = formatUtcYmd(now, 0);
+      let endStr = startStr;
 
       if (preset === "yesterday") {
-        const y = new Date(endLocal.getFullYear(), endLocal.getMonth(), endLocal.getDate() - 1);
-        startStr = formatLocalYmd(y);
-        const eEl = document.getElementById("sesRepEndDate");
-        if (eEl) eEl.value = startStr;
+        startStr = formatUtcYmd(now, -1);
+        endStr = startStr;
       } else if (preset === "7d") {
-        const s = new Date(endLocal.getFullYear(), endLocal.getMonth(), endLocal.getDate() - 6);
-        startStr = formatLocalYmd(s);
-        const eEl = document.getElementById("sesRepEndDate");
-        if (eEl) eEl.value = endStr;
+        // Match AWS SES VDM Console: last 7 completed UTC days ending yesterday UTC
+        startStr = formatUtcYmd(now, -7);
+        endStr = formatUtcYmd(now, -1);
       } else if (preset === "30d") {
-        const s = new Date(endLocal.getFullYear(), endLocal.getMonth(), endLocal.getDate() - 29);
-        startStr = formatLocalYmd(s);
-        const eEl = document.getElementById("sesRepEndDate");
-        if (eEl) eEl.value = endStr;
-      } else {
-        const eEl = document.getElementById("sesRepEndDate");
-        if (eEl) eEl.value = endStr;
+        // Match AWS SES VDM Console: last 30 completed UTC days ending yesterday UTC
+        startStr = formatUtcYmd(now, -30);
+        endStr = formatUtcYmd(now, -1);
       }
 
       const sEl = document.getElementById("sesRepStartDate");
+      const eEl = document.getElementById("sesRepEndDate");
       if (sEl) sEl.value = startStr;
+      if (eEl) eEl.value = endStr;
       updateActiveSesRangeHighlight(preset);
       document.getElementById("sesRepAwsSyncBox")?.classList.add("hidden");
-      loadSesReports(true);
+      loadSesReports(true, sesVdmActiveTab === "messages");
     }
 
     let sesReportsAbortCtrl = null;
@@ -9289,7 +9530,7 @@
     }
 
     async function syncSesVdmDimensionsOnly(dimScope = "all", quiet = false) {
-      const startDate = document.getElementById("sesRepStartDate")?.value || formatLocalYmd(new Date());
+      const startDate = document.getElementById("sesRepStartDate")?.value || formatUtcYmd(new Date());
       const endDate = document.getElementById("sesRepEndDate")?.value || startDate;
       const region = (document.getElementById("sesRepRegionFilter")?.value || "all").trim();
       const tzOffsetMinutes = new Date().getTimezoneOffset();
@@ -9353,7 +9594,7 @@
     }
 
     async function loadSesReports(syncMetrics = false, syncMessages = false) {
-      const startDate = document.getElementById("sesRepStartDate")?.value || formatLocalYmd(new Date());
+      const startDate = document.getElementById("sesRepStartDate")?.value || formatUtcYmd(new Date());
       const endDate = document.getElementById("sesRepEndDate")?.value || startDate;
       const region = (document.getElementById("sesRepRegionFilter")?.value || "all").trim();
       const tzOffsetMinutes = new Date().getTimezoneOffset();
@@ -9453,7 +9694,7 @@
     async function syncAwsSesNow() {
       const btn = document.getElementById("btnSesSyncAws");
       const box = document.getElementById("sesRepAwsSyncBox");
-      const fromDate = document.getElementById("sesRepStartDate")?.value || formatLocalYmd(new Date());
+      const fromDate = document.getElementById("sesRepStartDate")?.value || formatUtcYmd(new Date());
       const toDate = document.getElementById("sesRepEndDate")?.value || fromDate;
       const accounts = getSelectedSesMultiAccounts();
       const origText = btn ? btn.textContent : "";
@@ -9556,7 +9797,7 @@
         ? scopeOverride.trim()
         : (fmt === "xlsx" ? "all_workbook" : "vdm_insights");
       const endpoint = fmt === "xlsx" ? "/api/ses-reports/download-xlsx" : "/api/ses-reports/download-csv";
-      const startDate = document.getElementById("sesRepStartDate")?.value || formatLocalYmd(new Date());
+      const startDate = document.getElementById("sesRepStartDate")?.value || formatUtcYmd(new Date());
       const endDate = document.getElementById("sesRepEndDate")?.value || startDate;
       const btn = document.getElementById("btnSesVdmCsv");
       const allBtn = document.getElementById("btnSesVdmExportAll");
@@ -9627,7 +9868,7 @@
     }
 
     async function downloadSesVdmZipBundle() {
-      const startDate = document.getElementById("sesRepStartDate")?.value || formatLocalYmd(new Date());
+      const startDate = document.getElementById("sesRepStartDate")?.value || formatUtcYmd(new Date());
       const endDate = document.getElementById("sesRepEndDate")?.value || startDate;
       const btn = document.getElementById("btnSesVdmCsv");
       const origTxt = btn ? btn.textContent : "";
