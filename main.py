@@ -18,6 +18,7 @@ from urllib.parse import urlencode, urlparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import boto3
+from botocore.config import Config as BotoConfig
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -1203,6 +1204,43 @@ async def list_cf_accounts(request: Request, api_token: str = Form(""), api_toke
 # ==========================================
 # TAB 1: BULK DNS (UNLIMITED + DELETE SPECIFIED RECORDS)
 # ==========================================
+def _collect_cf_token_pool(user, cf_key_id: str, api_token: str, *raw_lists) -> list[str]:
+    """Build a deduplicated CF token/email:key pool from form inputs, JSON arrays, and saved server keys."""
+    sec, _ = resolve_saved_key_secret(user, "cf", cf_key_id, {"token": api_token})
+    pool: list[str] = []
+
+    def _add(val: str):
+        ts = str(val or "").strip()
+        if ts and ts != "cfut_dummy" and ts not in pool:
+            pool.append(ts)
+
+    _add(sec.get("token") or "")
+    _add(api_token)
+    for raw in raw_lists:
+        if isinstance(raw, list):
+            for t in raw:
+                _add(str(t or ""))
+        elif isinstance(raw, str) and raw.strip():
+            s = raw.strip()
+            try:
+                parsed = json.loads(s)
+                if isinstance(parsed, list):
+                    for t in parsed:
+                        _add(str(t or ""))
+                    continue
+            except Exception:
+                pass
+            for line in s.splitlines():
+                _add(line)
+    _add(DEFAULT_TOKEN)
+    try:
+        for item in _load_saved_accounts_grouped().get("cf", []):
+            _add(str(item.get("token") or ""))
+    except Exception:
+        pass
+    return pool
+
+
 @app.post("/api/bulk-dns")
 async def bulk_dns(
     request: Request,
@@ -1220,24 +1258,12 @@ async def bulk_dns(
     specified_delete_json: str = Form("[]"),
     api_token: str = Form(""),
     tokens_json: str = Form("[]"),
+    tokens: str = Form("[]"),
+    cf_tokens: str = Form("[]"),
     cf_key_id: str = Form(""),
 ):
     user, _ = check_tab_permission(request, required_tab="dns", require_write=(dry_run != "true"))
-    sec, _ = resolve_saved_key_secret(user, "cf", cf_key_id, {"token": api_token})
-    cf_token = (sec.get("token") or api_token or "").strip() or DEFAULT_TOKEN
-
-    token_pool: list[str] = []
-    if cf_token:
-        token_pool.append(cf_token)
-    try:
-        extra_toks = json.loads(tokens_json or "[]")
-        if isinstance(extra_toks, list):
-            for t in extra_toks:
-                ts = str(t or "").strip()
-                if ts and ts not in token_pool:
-                    token_pool.append(ts)
-    except Exception:
-        pass
+    token_pool = _collect_cf_token_pool(user, cf_key_id, api_token, tokens_json, tokens, cf_tokens)
 
     if not token_pool:
         async def err_stream():
@@ -1274,9 +1300,10 @@ async def bulk_dns(
     except Exception:
         spec_rules = []
 
-    if action == "delete_specified" and not spec_rules:
+    if action in ("delete_specified", "replace_specified", "add_specified") and not spec_rules:
+        verb = "delete" if action == "delete_specified" else "apply"
         async def err_spec():
-            yield f"data: {json.dumps({'error': 'Add at least one DNS record specification to delete.'})}\n\n"
+            yield f"data: {json.dumps({'error': f'Add at least one DNS record specification to {verb}.'})}\n\n"
         return sse_response(err_spec())
 
     import threading as _dns_threading
@@ -1359,6 +1386,60 @@ async def bulk_dns(
                     "ok": all_ok,
                 }
 
+            if action in ("replace_specified", "add_specified"):
+                sub_action = "add_if_missing" if action == "add_specified" else "replace"
+                target_label = ", ".join(f"{r.get('type','').upper()} {_expand_dom_vars(r.get('name') or '@', root)}" for r in spec_rules)
+                if is_dry_run:
+                    preview_lines = []
+                    for rule in spec_rules:
+                        r_t = (rule.get("type") or "A").strip().upper()
+                        r_n = _expand_dom_vars((rule.get("name") or "@").strip(), root)
+                        r_c = _expand_dom_vars((rule.get("content") or "").strip(), root)
+                        r_prox = bool(rule.get("proxied")) if "proxied" in rule else is_proxied
+                        p_tag = "Proxied" if (r_prox and r_t in ("A", "AAAA", "CNAME")) else "DNS Only"
+                        act_tag = "merge SPF" if r_t == "SPF" else sub_action
+                        preview_lines.append(f"WOULD {act_tag.upper()} {r_t} {r_n} → {r_c} ({p_tag})")
+                    return {
+                        "index": idx, "total": total, "domain": dom, "account": acc,
+                        "target": target_label,
+                        "result": "[DRY-RUN] " + " | ".join(preview_lines),
+                        "extra": f"{len(spec_rules)} rule(s) • Preview", "ok": True,
+                    }
+
+                results_msgs = []
+                all_ok = True
+                for rule in spec_rules:
+                    r_t = (rule.get("type") or "A").strip().upper()
+                    r_n = _expand_dom_vars((rule.get("name") or "@").strip(), root)
+                    r_c = _expand_dom_vars((rule.get("content") or "").strip(), root)
+                    if not r_c:
+                        results_msgs.append(f"{r_t} ({r_n}): empty content skipped")
+                        all_ok = False
+                        continue
+                    r_prox = bool(rule.get("proxied")) if "proxied" in rule else is_proxied
+                    r_prio_raw = str(rule.get("priority") if rule.get("priority") is not None else "").strip()
+                    r_prio = int(r_prio_raw) if r_prio_raw.isdigit() else prio_val
+                    if r_t == "SPF":
+                        ok_r, msg_r = smart_merge_spf_record(dom_session, zone_id, root, r_n, r_c, ttl)
+                    else:
+                        ok_r, msg_r = manage_dns_record(dom_session, zone_id, root, sub_action, r_t, r_n, r_c, r_prox, r_prio, ttl)
+                    results_msgs.append(msg_r)
+                    all_ok = all_ok and ok_r
+
+                extra = f"{len(spec_rules)} rule(s)"
+                if all_ok and ssl_mode:
+                    sr = dom_session.patch(f"https://api.cloudflare.com/client/v4/zones/{zone_id}/settings/ssl", json={"value": ssl_mode}, timeout=TIMEOUT).json()
+                    extra += f" • SSL: {ssl_mode}" if sr.get("success") else " • SSL Failed"
+                if delay_sec > 0:
+                    time.sleep(delay_sec)
+                return {
+                    "index": idx, "total": total, "domain": dom, "account": acc,
+                    "target": target_label,
+                    "result": " | ".join(results_msgs),
+                    "extra": extra,
+                    "ok": all_ok,
+                }
+
             eff_name = _expand_dom_vars((name or "@").strip(), root)
             eff_content = _expand_dom_vars((content or "").strip(), root)
 
@@ -1419,24 +1500,15 @@ def scan_dns_records(
     domains_text: str = Form(""),
     api_token: str = Form(""),
     tokens_json: str = Form("[]"),
+    tokens: str = Form("[]"),
+    cf_tokens: str = Form("[]"),
     cf_key_id: str = Form(""),
 ):
     """Read-only: list existing DNS records per domain so the user can see which type/host to delete."""
     from concurrent.futures import ThreadPoolExecutor
 
     user, _ = check_tab_permission(request, required_tab="dns", require_write=False)
-    sec, _ = resolve_saved_key_secret(user, "cf", cf_key_id, {"token": api_token})
-    token_pool: list[str] = []
-    first_tok = (sec.get("token") or api_token or "").strip() or DEFAULT_TOKEN
-    if first_tok:
-        token_pool.append(first_tok)
-    try:
-        for t in json.loads(tokens_json or "[]") or []:
-            ts = str(t or "").strip()
-            if ts and ts not in token_pool:
-                token_pool.append(ts)
-    except Exception:
-        pass
+    token_pool = _collect_cf_token_pool(user, cf_key_id, api_token, tokens_json, tokens, cf_tokens)
     if not token_pool:
         return JSONResponse({"ok": False, "error": "Missing Cloudflare API Token"}, status_code=400)
 
@@ -1886,6 +1958,8 @@ async def dynadot_sync(
     request: Request,
     domains_text: str = Form(""),
     account_id: str = Form(""),
+    ns_mode: str = Form("auto_dynadot"),
+    manual_nameservers: str = Form(""),
     dynadot_key: str = Form(""),
     dyna_key_id: str = Form(""),
     ssl_mode: str = Form("flexible"),
@@ -1905,86 +1979,150 @@ async def dynadot_sync(
     d_sec, _ = resolve_saved_key_secret(user, "dynadot", dyna_key_id, {"key": dynadot_key})
     cf_token = (cf_sec.get("token") or api_token or "").strip() or DEFAULT_TOKEN
     d_key = (d_sec.get("key") or dynadot_key or "").strip() or DEFAULT_DYNADOT_KEY
-    if not cf_token or not d_key or not account_id:
-        async def err_stream():
-            yield f"data: {json.dumps({'error': 'Missing Cloudflare Token, Target Account, or Dynadot API Key'})}\n\n"
-        return sse_response(err_stream())
+
+    mode = (ns_mode or "auto_dynadot").strip().lower()
+    if mode not in ("auto_dynadot", "cf_only_manual_ns", "manual_ns_to_dynadot"):
+        mode = "auto_dynadot"
+    manual_ns_list = [x.strip().lower() for x in re.split(r"[\s,;]+", manual_nameservers or "") if x.strip()]
+
+    session = create_session(cf_token) if cf_token else None
+
+    if session and not account_id and mode in ("auto_dynadot", "cf_only_manual_ns"):
+        try:
+            ar = session.get("https://api.cloudflare.com/client/v4/accounts", params={"per_page": 10}, timeout=TIMEOUT).json()
+            if ar.get("success") and ar.get("result"):
+                account_id = str(ar["result"][0].get("id") or "").strip()
+            if not account_id:
+                zr0 = session.get("https://api.cloudflare.com/client/v4/zones", params={"per_page": 20}, timeout=TIMEOUT).json()
+                for z0 in (zr0.get("result") or []):
+                    aid0 = str((z0.get("account") or {}).get("id") or "").strip()
+                    if aid0:
+                        account_id = aid0
+                        break
+        except Exception:
+            pass
+
+    if mode == "cf_only_manual_ns":
+        if not cf_token or not account_id:
+            async def err_stream():
+                yield f"data: {json.dumps({'error': 'Missing Cloudflare Token or Target CF Account'})}\n\n"
+            return sse_response(err_stream())
+    elif mode == "manual_ns_to_dynadot":
+        if not d_key:
+            async def err_stream():
+                yield f"data: {json.dumps({'error': 'Missing Dynadot API Key for pushing manual nameservers'})}\n\n"
+            return sse_response(err_stream())
+        if len(manual_ns_list) < 2:
+            async def err_stream():
+                yield f"data: {json.dumps({'error': 'Enter at least 2 Manual Nameservers (e.g. ns1..., ns2...)'})}\n\n"
+            return sse_response(err_stream())
+    else:
+        if not cf_token or not d_key or not account_id:
+            async def err_stream():
+                yield f"data: {json.dumps({'error': 'Missing Cloudflare Token, Target Account, or Dynadot API Key'})}\n\n"
+            return sse_response(err_stream())
 
     domains = [d.strip().lower() for d in domains_text.splitlines() if d.strip()]
     custom_recs = json.loads(custom_records_json or "[]")
-    session = create_session(cf_token)
-    log_activity(user, "dynadot_sync_run", "domains", str(len(domains)), f"acc={account_id}")
+    log_activity(user, "dynadot_sync_run", "domains", str(len(domains)), f"acc={account_id}|mode={mode}")
 
     def work(idx: int, total: int, dom: str) -> dict:
         root, _ = extract_root_and_sub(dom)
         try:
-            zr = session.get("https://api.cloudflare.com/client/v4/zones", params={"name": root}, timeout=TIMEOUT).json()
-            if zr.get("success") and zr.get("result"):
-                zones = zr["result"]
-                active_zones = [z for z in zones if z.get("status") == "active"]
-                z = active_zones[0] if active_zones else zones[0]
-            else:
-                cr = session.post(
-                    "https://api.cloudflare.com/client/v4/zones",
-                    json={"name": root, "account": {"id": account_id}, "jump_start": False, "type": "full"},
-                    timeout=TIMEOUT,
-                ).json()
-                if not cr.get("success"):
-                    err_msg = (cr.get("errors") or [{}])[0].get("message", "Zone Create Failed")
-                    return {"index": idx, "total": total, "domain": root, "account": "-", "target": "CF Zone", "result": err_msg, "extra": "-", "ok": False}
-                z = cr["result"]
+            zone_id = ""
+            acc = "-"
+            ns_list: list[str] = []
+            zone_created = False
 
-            zone_id = z["id"]
-            acc = z.get("account", {}).get("name", "-")
-            ns_list = z.get("name_servers", [])
+            if session and (mode != "manual_ns_to_dynadot" or account_id):
+                zr = session.get("https://api.cloudflare.com/client/v4/zones", params={"name": root}, timeout=TIMEOUT).json()
+                if zr.get("success") and zr.get("result"):
+                    zones = zr["result"]
+                    active_zones = [z for z in zones if z.get("status") == "active"]
+                    z = active_zones[0] if active_zones else zones[0]
+                else:
+                    if not account_id:
+                        return {"index": idx, "total": total, "domain": root, "account": "-", "target": "CF Zone", "result": "Missing Target CF Account", "extra": "-", "ok": False}
+                    cr = session.post(
+                        "https://api.cloudflare.com/client/v4/zones",
+                        json={"name": root, "account": {"id": account_id}, "jump_start": False, "type": "full"},
+                        timeout=TIMEOUT,
+                    ).json()
+                    if not cr.get("success"):
+                        err_msg = (cr.get("errors") or [{}])[0].get("message", "Zone Create Failed")
+                        return {"index": idx, "total": total, "domain": root, "account": "-", "target": "CF Zone", "result": err_msg, "extra": "-", "ok": False}
+                    z = cr["result"]
+                    zone_created = True
 
-            if import_dynadot_dns == "true":
-                dr = SHARED_HTTP.get(
-                    "https://api.dynadot.com/api3.json",
-                    params={"key": d_key, "command": "get_dns", "domain": root},
-                    timeout=TIMEOUT,
-                ).json()
-                main_recs = dr.get("GetDnsResponse", {}).get("GetDns", {}).get("MainDomains", [])
-                for m in main_recs:
-                    if str(m.get("RecordType", "")).upper() == "A" and m.get("Value"):
-                        manage_dns_record(session, zone_id, root, "add_if_missing", "A", "@", m["Value"], proxied=True)
+                zone_id = z["id"]
+                acc = z.get("account", {}).get("name", "-")
+                ns_list = z.get("name_servers", [])
 
+                if import_dynadot_dns == "true" and d_key:
+                    dr = SHARED_HTTP.get(
+                        "https://api.dynadot.com/api3.json",
+                        params={"key": d_key, "command": "get_dns", "domain": root},
+                        timeout=TIMEOUT,
+                    ).json()
+                    main_recs = dr.get("GetDnsResponse", {}).get("GetDns", {}).get("MainDomains", [])
+                    for m in main_recs:
+                        if str(m.get("RecordType", "")).upper() == "A" and m.get("Value"):
+                            manage_dns_record(session, zone_id, root, "add_if_missing", "A", "@", m["Value"], proxied=True)
+
+                if ssl_mode:
+                    session.patch(f"https://api.cloudflare.com/client/v4/zones/{zone_id}/settings/ssl", json={"value": ssl_mode}, timeout=TIMEOUT)
+                if always_https:
+                    session.patch(f"https://api.cloudflare.com/client/v4/zones/{zone_id}/settings/always_use_https", json={"value": always_https}, timeout=TIMEOUT)
+                if auto_https_rewrites:
+                    session.patch(f"https://api.cloudflare.com/client/v4/zones/{zone_id}/settings/automatic_https_rewrites", json={"value": auto_https_rewrites}, timeout=TIMEOUT)
+                if security_level:
+                    session.patch(f"https://api.cloudflare.com/client/v4/zones/{zone_id}/settings/security_level", json={"value": security_level}, timeout=TIMEOUT)
+
+                if add_custom_records == "true":
+                    for rec in custom_recs:
+                        cnt = str(rec.get("content", "")).replace("{domain}", root)
+                        nm = str(rec.get("name", "@")).replace("{domain}", root)
+                        prio = int(rec["priority"]) if str(rec.get("priority", "")).strip().isdigit() else None
+                        manage_dns_record(session, zone_id, root, "replace", rec.get("type", "A"), nm, cnt, bool(rec.get("proxied")), prio)
+
+                if trigger_activation_check == "true":
+                    session.put(f"https://api.cloudflare.com/client/v4/zones/{zone_id}/activation_check", timeout=TIMEOUT)
+
+            if mode == "cf_only_manual_ns":
+                ns_text = ", ".join(ns_list) if ns_list else "(No CF nameservers returned)"
+                action_lbl = "Added to CF (Add NS Manually)" if zone_created else "CF Zone Ready (Add NS Manually)"
+                return {
+                    "index": idx, "total": total, "domain": root, "account": acc,
+                    "target": ns_text,
+                    "nameservers": ns_list,
+                    "ns1": ns_list[0] if len(ns_list) > 0 else "",
+                    "ns2": ns_list[1] if len(ns_list) > 1 else "",
+                    "result": action_lbl,
+                    "extra": f"Manual NS • SSL: {ssl_mode or 'unchanged'}", "ok": bool(ns_list),
+                }
+
+            target_ns = manual_ns_list if mode == "manual_ns_to_dynadot" else ns_list
             ns_params = {"key": d_key, "command": "set_ns", "domain": root}
-            for i, ns in enumerate(ns_list):
+            for i, ns in enumerate(target_ns):
                 ns_params[f"ns{i}"] = ns
             ns_resp = SHARED_HTTP.get("https://api.dynadot.com/api3.json", params=ns_params, timeout=TIMEOUT).json()
             ns_ok = ns_resp.get("SetNsResponse", {}).get("Status") == "success"
 
-            if dyna_renew in ("auto", "donot"):
+            if dyna_renew in ("auto", "donot") and d_key:
                 SHARED_HTTP.get(
                     "https://api.dynadot.com/api3.json",
                     params={"key": d_key, "command": "set_renew_option", "domain": root, "renew_option": dyna_renew},
                     timeout=TIMEOUT,
                 )
 
-            if ssl_mode:
-                session.patch(f"https://api.cloudflare.com/client/v4/zones/{zone_id}/settings/ssl", json={"value": ssl_mode}, timeout=TIMEOUT)
-            if always_https:
-                session.patch(f"https://api.cloudflare.com/client/v4/zones/{zone_id}/settings/always_use_https", json={"value": always_https}, timeout=TIMEOUT)
-            if auto_https_rewrites:
-                session.patch(f"https://api.cloudflare.com/client/v4/zones/{zone_id}/settings/automatic_https_rewrites", json={"value": auto_https_rewrites}, timeout=TIMEOUT)
-            if security_level:
-                session.patch(f"https://api.cloudflare.com/client/v4/zones/{zone_id}/settings/security_level", json={"value": security_level}, timeout=TIMEOUT)
-
-            if add_custom_records == "true":
-                for rec in custom_recs:
-                    cnt = str(rec.get("content", "")).replace("{domain}", root)
-                    nm = str(rec.get("name", "@")).replace("{domain}", root)
-                    prio = int(rec["priority"]) if str(rec.get("priority", "")).strip().isdigit() else None
-                    manage_dns_record(session, zone_id, root, "replace", rec.get("type", "A"), nm, cnt, bool(rec.get("proxied")), prio)
-
-            if trigger_activation_check == "true":
-                session.put(f"https://api.cloudflare.com/client/v4/zones/{zone_id}/activation_check", timeout=TIMEOUT)
-
+            ok_msg = "Manual NS Set in Dynadot" if mode == "manual_ns_to_dynadot" else "Dynadot NS Synced → Cloudflare"
             return {
                 "index": idx, "total": total, "domain": root, "account": acc,
-                "target": ", ".join(ns_list),
-                "result": "Dynadot NS Synced → Cloudflare" if ns_ok else f"Dynadot NS Warning: {ns_resp}",
+                "target": ", ".join(target_ns),
+                "nameservers": target_ns,
+                "ns1": target_ns[0] if len(target_ns) > 0 else "",
+                "ns2": target_ns[1] if len(target_ns) > 1 else "",
+                "result": ok_msg if ns_ok else f"Dynadot NS Warning: {ns_resp}",
                 "extra": f"SSL: {ssl_mode or 'unchanged'}", "ok": ns_ok,
             }
         except Exception as exc:
@@ -3999,16 +4137,31 @@ async def bulk_auto_renew(request: Request):
 
         registrar = (data.get("registrar") or "auto").strip().lower()
         action = (data.get("action") or "enable").strip().lower()
-        cf_tokens = [t.strip() for t in data.get("cf_tokens", []) if t and t.strip()]
+        def _is_global_cf_cred(cred_s: str) -> bool:
+            c = (cred_s or "").strip()
+            return ":" in c and "@" in c.split(":", 1)[0]
+
+        merged_cf_tokens: list[str] = []
+        for raw_t in [*(data.get("cf_tokens") or []), DEFAULT_TOKEN]:
+            ts = str(raw_t or "").strip()
+            if ts and ts != "cfut_dummy" and ts not in merged_cf_tokens:
+                merged_cf_tokens.append(ts)
+        try:
+            for item in _load_saved_accounts_grouped().get("cf", []):
+                ts = str(item.get("token") or "").strip()
+                if ts and ts != "cfut_dummy" and ts not in merged_cf_tokens:
+                    merged_cf_tokens.append(ts)
+        except Exception:
+            pass
+        # Prefer email:GlobalAPIKey credentials first because CF Registrar API requires Global API Key or Domain Registrar scope
+        cf_tokens = sorted(merged_cf_tokens, key=lambda t: (0 if _is_global_cf_cred(t) else 1))
+
         dynadot_key = (data.get("dynadot_key") or "").strip() or DEFAULT_DYNADOT_KEY
         namecheap_user = (data.get("namecheap_user") or "").strip()
         namecheap_key = (data.get("namecheap_key") or "").strip()
         namecheap_ip = (data.get("namecheap_ip") or "").strip()
         godaddy_key = (data.get("godaddy_key") or "").strip()
         godaddy_secret = (data.get("godaddy_secret") or "").strip()
-
-        if not cf_tokens and DEFAULT_TOKEN:
-            cf_tokens = [DEFAULT_TOKEN]
 
         target_renew = action == "enable"
         sem = asyncio.Semaphore(10)
@@ -4030,14 +4183,16 @@ async def bulk_auto_renew(request: Request):
                         for acct in (_json.loads(txt).get("result") or []):
                             if acct.get("id"):
                                 cf_accounts_cache.append(
-                                    (hdrs, acct["id"], acct.get("name") or acct["id"][:8])
+                                    (token, hdrs, acct["id"], acct.get("name") or acct["id"][:8])
                                 )
                     except Exception:
                         pass
                 else:
                     cf_token_errors.append(f"HTTP {st}")
 
-        async def _resolve_zone_account(domain: str):
+        async def _resolve_zone_candidates(domain: str) -> list[tuple[str, dict, str, str]]:
+            cands: list[tuple[str, dict, str, str]] = []
+            seen_pairs: set[tuple[str, str]] = set()
             for token in cf_tokens:
                 hdrs = _cf_headers(token)
                 zst, ztxt = await asyncio.to_thread(
@@ -4050,10 +4205,14 @@ async def bulk_auto_renew(request: Request):
                     zres = _json.loads(ztxt).get("result") or []
                     if zres and (zres[0].get("account") or {}).get("id"):
                         acct_obj = zres[0]["account"]
-                        return hdrs, acct_obj["id"], acct_obj.get("name") or acct_obj["id"][:8]
-            return None
+                        aid = acct_obj["id"]
+                        aname = acct_obj.get("name") or aid[:8]
+                        if (token, aid) not in seen_pairs:
+                            seen_pairs.add((token, aid))
+                            cands.append((token, hdrs, aid, aname))
+            return cands
 
-        async def _check_or_update_cf_domain(domain: str, hdrs: dict, acct_id: str, acct_name: str):
+        async def _check_or_update_cf_domain(domain: str, cred_raw: str, hdrs: dict, acct_id: str, acct_name: str):
             cf_dash_url = f"https://dash.cloudflare.com/{acct_id}/domains/registrations"
             dom_url = f"https://api.cloudflare.com/client/v4/accounts/{acct_id}/registrar/domains/{domain}"
             st, txt = await asyncio.to_thread(_http_call, "GET", dom_url, hdrs)
@@ -4117,6 +4276,14 @@ async def bulk_auto_renew(request: Request):
             cf_msg = _extract_cf_error(txt, st)
             if "doesn't belong" in cf_msg.lower() or st == 404:
                 return "not_in_acct", f"CF ({acct_name}): Not in CF Registrar"
+            hint_msg = f"{cf_msg} — Toggle in CF Dashboard"
+            if st in (401, 403) or "authentication error" in cf_msg.lower():
+                if not _is_global_cf_cred(cred_raw):
+                    hint_msg = (
+                        f"{cf_msg}: Cloudflare Registrar requires email:GlobalAPIKey "
+                        "(or a token with Account > Domain Registrar:Edit). "
+                        "Save email:GlobalAPIKey in the CF box or toggle in CF Dashboard"
+                    )
             return "blocked", {
                 "domain": domain,
                 "ok": False,
@@ -4125,7 +4292,7 @@ async def bulk_auto_renew(request: Request):
                 "cf_dash_url": cf_dash_url,
                 "auto_renew": None,
                 "expires_at": "-",
-                "detail": f"[Cloudflare Registrar] {cf_msg} — Toggle in CF Dashboard",
+                "detail": f"[Cloudflare Registrar] {hint_msg}",
             }
 
         async def process_domain(domain: str):
@@ -4140,37 +4307,43 @@ async def bulk_auto_renew(request: Request):
                     if not cf_tokens:
                         notes.append("No CF token saved")
                     else:
-                        zone_match = await _resolve_zone_account(domain)
-                        if zone_match:
-                            hdrs, acct_id, acct_name = zone_match
+                        zone_cands = await _resolve_zone_candidates(domain)
+                        tried_pairs: set[tuple[str, str]] = set()
+                        for cred_raw, hdrs, acct_id, acct_name in zone_cands:
+                            tried_pairs.add((cred_raw, acct_id))
                             matched_acct_name = acct_name
                             matched_acct_id = acct_id
                             matched_dash_url = f"https://dash.cloudflare.com/{acct_id}/domains/registrations"
-                            status_tag, res_obj = await _check_or_update_cf_domain(domain, hdrs, acct_id, acct_name)
+                            status_tag, res_obj = await _check_or_update_cf_domain(domain, cred_raw, hdrs, acct_id, acct_name)
                             if status_tag == "done":
                                 return res_obj
                             if status_tag == "blocked":
-                                if registrar == "cloudflare":
-                                    return res_obj
-                                cf_blocked_result = res_obj
+                                if cf_blocked_result is None or _is_global_cf_cred(cred_raw):
+                                    cf_blocked_result = res_obj
                             else:
                                 notes.append(res_obj)
-                        elif cf_accounts_cache:
+
+                        if cf_accounts_cache:
                             checked = 0
-                            for hdrs, acct_id, acct_name in cf_accounts_cache:
+                            for cred_raw, hdrs, acct_id, acct_name in cf_accounts_cache:
+                                if (cred_raw, acct_id) in tried_pairs:
+                                    continue
                                 checked += 1
-                                status_tag, res_obj = await _check_or_update_cf_domain(domain, hdrs, acct_id, acct_name)
+                                status_tag, res_obj = await _check_or_update_cf_domain(domain, cred_raw, hdrs, acct_id, acct_name)
                                 if status_tag == "done":
                                     return res_obj
                                 if status_tag == "blocked":
-                                    if registrar == "cloudflare":
-                                        return res_obj
-                                    cf_blocked_result = res_obj
-                                    break
-                            if not cf_blocked_result:
+                                    if cf_blocked_result is None or _is_global_cf_cred(cred_raw):
+                                        cf_blocked_result = res_obj
+                                else:
+                                    notes.append(res_obj)
+                            if not cf_blocked_result and not zone_cands and checked:
                                 notes.append(f"Not registered across {checked} CF account(s)")
-                        else:
+                        elif not zone_cands and not cf_blocked_result:
                             notes.append(f"CF auth failed ({', '.join(cf_token_errors) or 'check CF token'})")
+
+                        if cf_blocked_result and registrar == "cloudflare":
+                            return cf_blocked_result
 
                 if registrar in ("dynadot", "auto") and dynadot_key:
                     async with dyna_lock:
@@ -4952,27 +5125,22 @@ def _resolve_ses_original_account_name(acc_obj: dict) -> str:
     sk = (acc_obj.get("secret_key") or "").strip()
     reg = _normalize_aws_region(acc_obj.get("region") or "us-east-1")
     if ak and sk:
+        if ak in _IAM_ALIAS_CACHE:
+            cached_al = _IAM_ALIAS_CACHE[ak]
+            if cached_al:
+                return cached_al
+        else:
+            try:
+                iam = boto3.client("iam", region_name=reg, aws_access_key_id=ak, aws_secret_access_key=sk)
+                aliases = (iam.list_account_aliases() or {}).get("AccountAliases") or []
+                alias_v = str(aliases[0]).strip() if aliases and str(aliases[0]).strip() else ""
+                _IAM_ALIAS_CACHE[ak] = alias_v
+                if alias_v:
+                    return alias_v
+            except Exception:
+                _IAM_ALIAS_CACHE[ak] = ""
         try:
-            iam = boto3.client(
-                "iam",
-                region_name=reg,
-                aws_access_key_id=ak,
-                aws_secret_access_key=sk,
-            )
-            aliases = (iam.list_account_aliases() or {}).get("AccountAliases") or []
-            if aliases and str(aliases[0]).strip():
-                return str(aliases[0]).strip()
-        except Exception:
-            pass
-        try:
-            sts = boto3.client(
-                "sts",
-                region_name=reg,
-                aws_access_key_id=ak,
-                aws_secret_access_key=sk,
-            )
-            ident = sts.get_caller_identity()
-            acct_id = str(ident.get("Account") or "").strip()
+            acct_id = _resolve_sts_account_id_cached(ak, sk, reg)
             if acct_id:
                 return acct_id
         except Exception:
@@ -5082,9 +5250,8 @@ def _save_vdm_insights_rows_to_db(
     """Upsert 21-column AWS SES VDM Message Insights rows into SQLite."""
     if not rows:
         return 0, 0
-    saved = 0
-    updated = 0
-    conn = sqlite3.connect(DB_PATH)
+    params_list = []
+    fallback_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     for r in rows:
         if not isinstance(r, dict):
             continue
@@ -5094,11 +5261,15 @@ def _save_vdm_insights_rows_to_db(
         send_ts = norm_row.get("sendtimestamp", "").strip()
         if not msg_id and not dest:
             continue
-        ev_date = send_ts[:10] if len(send_ts) >= 10 else datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        ev_date = send_ts[:10] if len(send_ts) >= 10 else fallback_date
         dkey = hashlib.sha256(f"{account_id}|{region}|{msg_id}|{dest}|{send_ts}".encode("utf-8")).hexdigest()
-        existed = conn.execute("SELECT 1 FROM ses_vdm_insights WHERE dedup_key = ?", (dkey,)).fetchone()
         col_vals = [norm_row.get(col, "") for col in SES_VDM_INSIGHTS_CSV_COLUMNS]
-        conn.execute(
+        params_list.append([dkey, account_id, account_label, region, ev_date, *col_vals])
+    if not params_list:
+        return 0, 0
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        conn.executemany(
             f"""
             INSERT INTO ses_vdm_insights
             (dedup_key, account_id, account_label, region, event_date, {', '.join(SES_VDM_INSIGHTS_CSV_COLUMNS)})
@@ -5121,14 +5292,13 @@ def _save_vdm_insights_rows_to_db(
                 outgoing_ip = excluded.outgoing_ip,
                 configuration_set = excluded.configuration_set
             """,
-            [dkey, account_id, account_label, region, ev_date, *col_vals],
+            params_list,
         )
-        if existed:
-            updated += 1
-        else:
-            saved += 1
-    conn.commit()
-    conn.close()
+        conn.commit()
+    finally:
+        conn.close()
+    saved = len(params_list)
+    updated = 0
     return saved, updated
 
 
@@ -5202,6 +5372,7 @@ def _query_vdm_insights(
     account_id_filter: str = "",
     account_ids: Optional[list[str]] = None,
     account_labels: Optional[list[str]] = None,
+    limit: Optional[int] = None,
 ) -> list[dict]:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -5238,6 +5409,8 @@ def _query_vdm_insights(
         sql += " AND lower(messageid) LIKE ?"
         params.append(mf)
     sql += " ORDER BY sendtimestamp DESC, id DESC"
+    if limit and int(limit) > 0 and (not categories or len(categories) >= len(SES_ALL_CATEGORIES)):
+        sql += f" LIMIT {int(limit)}"
     rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
     conn.close()
     return _filter_vdm_insights_rows_by_categories(rows, categories)
@@ -5250,8 +5423,10 @@ def _fetch_sesv2_message_insights_export(
     aws_account_id: str,
     start_dt: datetime,
     end_dt: datetime,
-    max_wait_secs: int = 45,
-) -> Tuple[list[dict], list[str]]:
+    max_wait_secs: int = 15,
+    delivery_events: Optional[list[str]] = None,
+    return_raw_csv: bool = False,
+) -> tuple:
     """Call SESv2 CreateExportJob (MessageInsightsDataSource) to pull live 21-column CSV."""
     import time as _time
 
@@ -5259,23 +5434,27 @@ def _fetch_sesv2_message_insights_export(
     now_utc = datetime.now(timezone.utc) - timedelta(seconds=5)
     q_end = min(end_dt, now_utc)
     if start_dt >= q_end:
-        return [], warnings
+        return ([], "", warnings) if return_raw_csv else ([], warnings)
+
+    ds_cfg: dict = {
+        "StartDate": start_dt,
+        "EndDate": q_end,
+        "MaxResults": 10000,
+    }
+    clean_ev = [str(x).strip().upper() for x in (delivery_events or []) if str(x).strip()]
+    if clean_ev:
+        ds_cfg["Include"] = {"LastDeliveryEvent": clean_ev}
 
     s3_url = ""
     try:
         create_res = ses_v2.create_export_job(
-            ExportDataSource={
-                "MessageInsightsDataSource": {
-                    "StartDate": start_dt,
-                    "EndDate": q_end,
-                    "MaxResults": 10000,
-                }
-            },
+            ExportDataSource={"MessageInsightsDataSource": ds_cfg},
             ExportDestination={"DataFormat": "CSV"},
         )
         job_id = create_res.get("JobId") or ""
         if job_id:
-            deadline = _time.monotonic() + max_wait_secs
+            start_mono = _time.monotonic()
+            deadline = start_mono + max_wait_secs
             while _time.monotonic() < deadline:
                 job_info = ses_v2.get_export_job(JobId=job_id)
                 st = str(job_info.get("JobStatus") or "").upper()
@@ -5286,41 +5465,42 @@ def _fetch_sesv2_message_insights_export(
                     fail_msg = str((job_info.get("FailureInfo") or {}).get("ErrorMessage") or st)
                     warnings.append(f"VDM Export Job {st}: {fail_msg[:120]}")
                     break
-                _time.sleep(1.5)
+                _time.sleep(0.5 if (_time.monotonic() - start_mono) < 4.0 else 1.0)
             else:
-                warnings.append(f"VDM Export Job {job_id} timed out after {max_wait_secs}s; check completed export jobs.")
+                warnings.append(f"VDM Export Job {job_id} still running after {max_wait_secs}s; retry shortly for full message logs.")
     except Exception as exc:
         err_str = str(exc)
         warnings.append(f"SESv2 CreateExportJob: {err_str[:140]}")
         # Fallback: only reuse a completed MESSAGE_INSIGHTS job whose date window overlaps our range
-        try:
-            jobs = (ses_v2.list_export_jobs(ExportSourceType="MESSAGE_INSIGHTS", JobStatus="COMPLETED", PageSize=5) or {}).get("ExportJobs") or []
-            for j_item in jobs:
-                latest_id = j_item.get("JobId") or ""
-                if not latest_id:
-                    continue
-                job_info = ses_v2.get_export_job(JobId=latest_id)
-                ds = (job_info.get("ExportDataSource") or {}).get("MessageInsightsDataSource") or {}
-                j_start = ds.get("StartDate")
-                j_end = ds.get("EndDate")
-                if j_start and j_end:
-                    j_s_utc = j_start.astimezone(timezone.utc) if hasattr(j_start, "astimezone") else start_dt
-                    j_e_utc = j_end.astimezone(timezone.utc) if hasattr(j_end, "astimezone") else q_end
-                    if j_s_utc <= start_dt and j_e_utc >= q_end - timedelta(minutes=10):
-                        s3_url = str((job_info.get("ExportDestination") or {}).get("S3Url") or "").strip()
-                        if s3_url:
-                            break
-        except Exception:
-            pass
+        if not clean_ev:
+            try:
+                jobs = (ses_v2.list_export_jobs(ExportSourceType="MESSAGE_INSIGHTS", JobStatus="COMPLETED", PageSize=5) or {}).get("ExportJobs") or []
+                for j_item in jobs:
+                    latest_id = j_item.get("JobId") or ""
+                    if not latest_id:
+                        continue
+                    job_info = ses_v2.get_export_job(JobId=latest_id)
+                    ds = (job_info.get("ExportDataSource") or {}).get("MessageInsightsDataSource") or {}
+                    j_start = ds.get("StartDate")
+                    j_end = ds.get("EndDate")
+                    if j_start and j_end and not ds.get("Include"):
+                        j_s_utc = j_start.astimezone(timezone.utc) if hasattr(j_start, "astimezone") else start_dt
+                        j_e_utc = j_end.astimezone(timezone.utc) if hasattr(j_end, "astimezone") else q_end
+                        if j_s_utc <= start_dt and j_e_utc >= q_end - timedelta(minutes=10):
+                            s3_url = str((job_info.get("ExportDestination") or {}).get("S3Url") or "").strip()
+                            if s3_url:
+                                break
+            except Exception:
+                pass
 
     if not s3_url:
-        return [], warnings
+        return ([], "", warnings) if return_raw_csv else ([], warnings)
 
     try:
         dl = requests.get(s3_url, timeout=30)
         if dl.status_code != 200:
             warnings.append(f"VDM Export Download HTTP {dl.status_code}")
-            return [], warnings
+            return ([], "", warnings) if return_raw_csv else ([], warnings)
         raw_bytes = dl.content
         if raw_bytes[:2] == b"\x1f\x8b":
             raw_bytes = gzip.decompress(raw_bytes)
@@ -5341,10 +5521,10 @@ def _fetch_sesv2_message_insights_export(
             )
             if len(norm_rows) >= 10000:
                 warnings.append("VDM Export returned 10,000 rows (AWS SES single-export limit); narrow date range for complete logs.")
-        return norm_rows, warnings
+        return (norm_rows, csv_text, warnings) if return_raw_csv else (norm_rows, warnings)
     except Exception as exc:
         warnings.append(f"VDM Export CSV Parse: {str(exc)[:120]}")
-        return [], warnings
+        return ([], "", warnings) if return_raw_csv else ([], warnings)
 
 
 def _build_csv_from_columns(rows: list[dict], columns: list[str]) -> str:
@@ -5361,20 +5541,52 @@ def _build_csv_from_columns(rows: list[dict], columns: list[str]) -> str:
     return buf.getvalue()
 
 
-def _parse_date_range_utc(from_date: str, to_date: str) -> Tuple[datetime, datetime]:
-    today = datetime.now(timezone.utc).date()
+def _clamp_tz_offset_minutes(raw_offset) -> int:
+    try:
+        val = int(raw_offset)
+    except Exception:
+        return 0
+    return max(-840, min(840, val))
+
+
+def _utc_ts_to_local_date(ts_val, tz_offset_minutes: int = 0) -> str:
+    tz_off = _clamp_tz_offset_minutes(tz_offset_minutes)
+    if isinstance(ts_val, datetime):
+        dt_u = ts_val.astimezone(timezone.utc) if ts_val.tzinfo else ts_val.replace(tzinfo=timezone.utc)
+        return (dt_u - timedelta(minutes=tz_off)).strftime("%Y-%m-%d")
+    s = str(ts_val or "").strip()
+    if not s:
+        return ""
+    if len(s) >= 19:
+        try:
+            iso = s[:-1] + "+00:00" if s.endswith("Z") else s
+            dt_u = datetime.fromisoformat(iso)
+            if dt_u.tzinfo is None:
+                dt_u = dt_u.replace(tzinfo=timezone.utc)
+            else:
+                dt_u = dt_u.astimezone(timezone.utc)
+            return (dt_u - timedelta(minutes=tz_off)).strftime("%Y-%m-%d")
+        except Exception:
+            pass
+    return s[:10]
+
+
+def _parse_date_range_utc(from_date: str, to_date: str, tz_offset_minutes: int = 0) -> Tuple[datetime, datetime]:
+    tz_off = _clamp_tz_offset_minutes(tz_offset_minutes)
+    now_local = (datetime.now(timezone.utc) - timedelta(minutes=tz_off)).date()
     try:
         sd = datetime.strptime((from_date or "")[:10], "%Y-%m-%d").date()
     except Exception:
-        sd = today
+        sd = now_local
     try:
         ed = datetime.strptime((to_date or "")[:10], "%Y-%m-%d").date()
     except Exception:
         ed = sd
     if sd > ed:
         sd, ed = ed, sd
-    start_dt = datetime(sd.year, sd.month, sd.day, 0, 0, 0, tzinfo=timezone.utc)
-    end_dt = datetime(ed.year, ed.month, ed.day, 23, 59, 59, tzinfo=timezone.utc)
+    offset_delta = timedelta(minutes=tz_off)
+    start_dt = datetime(sd.year, sd.month, sd.day, 0, 0, 0, tzinfo=timezone.utc) + offset_delta
+    end_dt = datetime(ed.year, ed.month, ed.day, 23, 59, 59, tzinfo=timezone.utc) + offset_delta
     return start_dt, end_dt
 
 
@@ -5607,11 +5819,21 @@ def _ingest_ses_records_to_db(records: list[dict], default_region: str = "us-eas
     return inserted, duplicates_skipped
 
 
-def _save_ses_aws_metrics_to_db(metric_rows: list[dict]) -> int:
-    if not metric_rows:
+def _save_ses_aws_metrics_to_db(metric_rows: list[dict], replace_windows: Optional[list[tuple]] = None) -> int:
+    if not metric_rows and not replace_windows:
         return 0
     saved = 0
     conn = sqlite3.connect(DB_PATH)
+    for acct_id, reg, src, win_start_iso, win_end_iso in (replace_windows or []):
+        if acct_id and reg and src and win_start_iso and win_end_iso:
+            conn.execute(
+                """
+                DELETE FROM ses_aws_metrics
+                WHERE account_id = ? AND lower(region) = ? AND source = ?
+                  AND timestamp >= ? AND timestamp <= ?
+                """,
+                (acct_id, str(reg).strip().lower(), src, win_start_iso, win_end_iso),
+            )
     for m in metric_rows:
         acct_id = str(m.get("account_id") or "")
         reg = str(m.get("region") or "us-east-1")
@@ -5665,6 +5887,18 @@ def _save_ses_aws_metrics_to_db(metric_rows: list[dict]) -> int:
 
 
 _STS_ACCOUNT_ID_CACHE: dict[str, str] = {}
+_IAM_ALIAS_CACHE: dict[str, str] = {}
+_SES_DIM_CATALOG_CACHE: dict[tuple[str, str], tuple[float, list[str], list[str], list[str]]] = {}
+_SES_DIM_CATALOG_TTL_SECS = 180.0
+
+
+def _make_boto_v2_config() -> BotoConfig:
+    return BotoConfig(
+        max_pool_connections=16,
+        retries={"max_attempts": 4, "mode": "adaptive"},
+        connect_timeout=5,
+        read_timeout=15,
+    )
 
 
 def _resolve_sts_account_id_cached(ak: str, sk: str, reg: str) -> str:
@@ -5687,17 +5921,23 @@ def _query_ses_aws_metrics(
     account_id_filter: str = "",
     account_ids: Optional[list[str]] = None,
     account_labels: Optional[list[str]] = None,
+    start_ts: str = "",
+    end_ts: str = "",
 ) -> list[dict]:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     sql = "SELECT * FROM ses_aws_metrics WHERE 1=1"
     params = []
-    if start_date:
-        sql += " AND metric_date >= ?"
-        params.append(start_date[:10])
-    if end_date:
-        sql += " AND metric_date <= ?"
-        params.append(end_date[:10])
+    if start_ts and end_ts:
+        sql += " AND timestamp >= ? AND timestamp <= ?"
+        params.extend([start_ts, end_ts])
+    else:
+        if start_date:
+            sql += " AND metric_date >= ?"
+            params.append(start_date[:10])
+        if end_date:
+            sql += " AND metric_date <= ?"
+            params.append(end_date[:10])
     if region_filter and region_filter.lower() != "all":
         sql += " AND lower(region) = ?"
         params.append(region_filter.strip().lower())
@@ -5720,10 +5960,27 @@ def _query_ses_aws_metrics(
     return rows
 
 
-def _save_ses_vdm_dimensions_to_db(dim_rows: list[dict]) -> int:
-    if not dim_rows:
+def _save_ses_vdm_dimensions_to_db(dim_rows: list[dict], clear_scope: Optional[tuple] = None) -> int:
+    if not dim_rows and not clear_scope:
         return 0
     conn = sqlite3.connect(DB_PATH)
+    if clear_scope:
+        c_acct = clear_scope[0]
+        c_reg = clear_scope[1]
+        c_start = clear_scope[2]
+        c_end = clear_scope[3]
+        c_dtypes = [str(x).strip().upper() for x in (clear_scope[4] if len(clear_scope) > 4 else []) if str(x).strip()]
+        if c_acct and c_reg and c_start and c_end:
+            sql_del = """
+                DELETE FROM ses_vdm_dimensions
+                WHERE account_id = ? AND lower(region) = ?
+                  AND metric_date >= ? AND metric_date <= ?
+            """
+            del_params: list = [c_acct, str(c_reg).strip().lower(), c_start[:10], c_end[:10]]
+            if c_dtypes:
+                sql_del += f" AND upper(dim_type) IN ({','.join('?' for _ in c_dtypes)})"
+                del_params.extend(c_dtypes)
+            conn.execute(sql_del, del_params)
     saved = 0
     for row in dim_rows:
         acc_id = str(row.get("account_id") or "").strip()
@@ -5807,13 +6064,51 @@ def _query_ses_vdm_dimensions(
     return rows
 
 
-def _batch_get_vdm_metrics_chunked(ses_v2, queries: list[dict]) -> list[dict]:
-    results = []
-    for i in range(0, len(queries), 10):
-        chunk = queries[i : i + 10]
-        resp = ses_v2.batch_get_metric_data(Queries=chunk)
-        results.extend(resp.get("Results") or [])
-    return results
+def _batch_get_vdm_metrics_chunked(ses_v2, queries: list[dict], max_workers: int = 8) -> list[dict]:
+    expanded: list[dict] = []
+    orig_id_map: dict[str, str] = {}
+    for idx, q in enumerate(queries):
+        s_dt = q.get("StartDate")
+        e_dt = q.get("EndDate")
+        orig_id = str(q.get("Id") or f"q{idx}")
+        if isinstance(s_dt, datetime) and isinstance(e_dt, datetime) and (e_dt - s_dt) > timedelta(days=60):
+            cur_s = s_dt
+            w_idx = 0
+            while cur_s < e_dt:
+                cur_e = min(cur_s + timedelta(days=60), e_dt)
+                sub_id = f"{orig_id}_w{w_idx}"
+                expanded.append({**q, "Id": sub_id, "StartDate": cur_s, "EndDate": cur_e})
+                orig_id_map[sub_id] = orig_id
+                cur_s = cur_e
+                w_idx += 1
+        else:
+            expanded.append(q)
+            orig_id_map[orig_id] = orig_id
+
+    chunks = [expanded[i : i + 10] for i in range(0, len(expanded), 10)]
+    if not chunks:
+        return []
+    raw_results: list[dict] = []
+    if len(chunks) == 1:
+        resp = ses_v2.batch_get_metric_data(Queries=chunks[0])
+        raw_results.extend(resp.get("Results") or [])
+    else:
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(chunks))) as pool:
+            futs = [pool.submit(ses_v2.batch_get_metric_data, Queries=ch) for ch in chunks]
+            for fut in as_completed(futs):
+                try:
+                    resp = fut.result() or {}
+                    raw_results.extend(resp.get("Results") or [])
+                except Exception as exc:
+                    err_s = str(exc)
+                    if "BadRequestException" in err_s and len(chunks) > 1:
+                        continue
+                    raise
+    for item in raw_results:
+        rid = item.get("Id")
+        if rid in orig_id_map:
+            item["Id"] = orig_id_map[rid]
+    return raw_results
 
 
 def _fetch_aws_ses_account_features(
@@ -5824,6 +6119,9 @@ def _fetch_aws_ses_account_features(
     include_vdm_export: bool = True,
     include_suppression: bool = True,
     include_identities: bool = True,
+    tz_offset_minutes: int = 0,
+    include_dimensions: Optional[bool] = None,
+    dim_scope: str = "all",
 ) -> dict:
     ak = (acc_obj.get("access_key") or "").strip()
     sk = (acc_obj.get("secret_key") or "").strip()
@@ -5831,6 +6129,9 @@ def _fetch_aws_ses_account_features(
     label = (acc_obj.get("label") or "SES Account").strip()
     s3_bucket = (acc_obj.get("s3_bucket") or "").strip()
     s3_prefix = (acc_obj.get("s3_prefix") or "").strip().lstrip("/")
+    tz_off = _clamp_tz_offset_minutes(tz_offset_minutes)
+    if include_dimensions is None:
+        include_dimensions = bool(include_identities)
 
     if not ak or not sk:
         return {
@@ -5848,9 +6149,11 @@ def _fetch_aws_ses_account_features(
             "config_sets": [],
         }
 
-    start_dt, end_dt = _parse_date_range_utc(from_date, to_date)
+    start_dt, end_dt = _parse_date_range_utc(from_date, to_date, tz_off)
     now_utc = datetime.now(timezone.utc) - timedelta(seconds=5)
     clamped_end_dt = min(end_dt, now_utc)
+    start_iso = start_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    end_iso = end_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     warnings = []
     aws_account_id = (acc_obj.get("ses_original_account") or "").strip()
 
@@ -5862,17 +6165,22 @@ def _fetch_aws_ses_account_features(
         warnings.append(f"STS GetCallerIdentity: {str(exc)[:100]}")
 
     account_alias = (acc_obj.get("ses_original_account") or acc_obj.get("original_account_name") or "").strip()
-    if not account_alias:
-        try:
-            iam = boto3.client("iam", region_name=reg, aws_access_key_id=ak, aws_secret_access_key=sk)
-            aliases = (iam.list_account_aliases() or {}).get("AccountAliases") or []
-            if aliases and str(aliases[0]).strip():
-                account_alias = str(aliases[0]).strip()
-        except Exception:
-            pass
+    if not account_alias and include_identities:
+        if ak in _IAM_ALIAS_CACHE:
+            account_alias = _IAM_ALIAS_CACHE[ak]
+        else:
+            try:
+                iam = boto3.client("iam", region_name=reg, aws_access_key_id=ak, aws_secret_access_key=sk)
+                aliases = (iam.list_account_aliases() or {}).get("AccountAliases") or []
+                if aliases and str(aliases[0]).strip():
+                    account_alias = str(aliases[0]).strip()
+                _IAM_ALIAS_CACHE[ak] = account_alias
+            except Exception:
+                _IAM_ALIAS_CACHE[ak] = ""
 
     try:
-        ses_v2 = boto3.client("sesv2", region_name=reg, aws_access_key_id=ak, aws_secret_access_key=sk)
+        v2_cfg = _make_boto_v2_config()
+        ses_v2 = boto3.client("sesv2", region_name=reg, aws_access_key_id=ak, aws_secret_access_key=sk, config=v2_cfg)
         ses_v1 = boto3.client("ses", region_name=reg, aws_access_key_id=ak, aws_secret_access_key=sk)
     except Exception as exc:
         return {
@@ -5889,6 +6197,32 @@ def _fetch_aws_ses_account_features(
             "identities_rows": [],
             "config_sets": [],
         }
+
+    # Align AWS SES VDM Message Insights Export to exact UTC 00:00:00Z .. 23:59:59Z
+    try:
+        vdm_sd_d = datetime.strptime((from_date or "")[:10], "%Y-%m-%d").date()
+        vdm_ed_d = datetime.strptime((to_date or from_date or "")[:10], "%Y-%m-%d").date()
+        if vdm_ed_d < vdm_sd_d:
+            vdm_sd_d, vdm_ed_d = vdm_ed_d, vdm_sd_d
+    except Exception:
+        vdm_sd_d = vdm_ed_d = datetime.now(timezone.utc).date()
+    vdm_ins_start_utc = datetime(vdm_sd_d.year, vdm_sd_d.month, vdm_sd_d.day, 0, 0, 0, tzinfo=timezone.utc)
+    vdm_ins_end_utc = datetime(vdm_ed_d.year, vdm_ed_d.month, vdm_ed_d.day, 23, 59, 59, tzinfo=timezone.utc)
+
+    vdm_export_pool = ThreadPoolExecutor(max_workers=1) if include_vdm_export else None
+    vdm_export_future = (
+        vdm_export_pool.submit(
+            _fetch_sesv2_message_insights_export,
+            ses_v2,
+            reg,
+            label,
+            aws_account_id or label,
+            vdm_ins_start_utc,
+            vdm_ins_end_utc,
+        )
+        if vdm_export_pool
+        else None
+    )
 
     # 1. Account Status & Quota
     quota = {
@@ -5925,14 +6259,15 @@ def _fetch_aws_ses_account_features(
     # 2. Metrics: try SESv2 VDM BatchGetMetricData, CloudWatch AWS/SES, and SESv1 GetSendStatistics
     bucket_by_ts: dict[str, dict] = {}
 
-    def _ensure_bucket(ts_str: str, source_name: str) -> dict:
+    def _ensure_bucket(ts_str: str, source_name: str, force_utc_date: bool = False) -> dict:
         key = f"{source_name}|{ts_str}"
         if key not in bucket_by_ts:
+            mdate_str = ts_str[:10] if force_utc_date else _utc_ts_to_local_date(ts_str, tz_off)
             bucket_by_ts[key] = {
                 "account_id": aws_account_id or label,
                 "account_label": label,
                 "region": reg,
-                "metric_date": ts_str[:10],
+                "metric_date": mdate_str,
                 "timestamp": ts_str,
                 "source": source_name,
                 "sends": 0,
@@ -5948,16 +6283,30 @@ def _fetch_aws_ses_account_features(
             }
         return bucket_by_ts[key]
 
-    # 2a. SESv2 VDM BatchGetMetricData (fetch current + previous equivalent window for % Difference)
-    span_days = min(45, max(1, (end_dt.date() - start_dt.date()).days + 1))
-    fetch_start_dt = start_dt - timedelta(days=span_days)
+    # 2a. SESv2 VDM BatchGetMetricData (AWS strictly requires 00:00:00Z -> 00:00:00Z UTC boundaries)
+    try:
+        sd_utc_d = datetime.strptime((from_date or "")[:10], "%Y-%m-%d").date()
+        ed_utc_d = datetime.strptime((to_date or from_date or "")[:10], "%Y-%m-%d").date()
+        if ed_utc_d < sd_utc_d:
+            sd_utc_d, ed_utc_d = ed_utc_d, sd_utc_d
+    except Exception:
+        sd_utc_d = ed_utc_d = datetime.now(timezone.utc).date()
+    span_days = min(45, max(1, (ed_utc_d - sd_utc_d).days + 1))
+    now_utc_date = datetime.now(timezone.utc).date()
+    tomorrow_utc_midnight = datetime(now_utc_date.year, now_utc_date.month, now_utc_date.day, 0, 0, 0, tzinfo=timezone.utc) + timedelta(days=1)
+    cur_vdm_start_utc = datetime(sd_utc_d.year, sd_utc_d.month, sd_utc_d.day, 0, 0, 0, tzinfo=timezone.utc)
+    cur_vdm_end_utc = min(
+        datetime(ed_utc_d.year, ed_utc_d.month, ed_utc_d.day, 0, 0, 0, tzinfo=timezone.utc) + timedelta(days=1),
+        tomorrow_utc_midnight,
+    )
+    vdm_start = cur_vdm_start_utc - timedelta(days=span_days)
+    vdm_end = cur_vdm_end_utc
+    fetch_start_dt = vdm_start
+    start_utc_iso = cur_vdm_start_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    end_utc_iso = f"{ed_utc_d.strftime('%Y-%m-%d')}T23:59:59Z"
     vdm_has_data = False
-    vdm_start = fetch_start_dt.replace(hour=0, minute=0, second=0, microsecond=0)
-    vdm_end_next_midnight = end_dt.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-    today_midnight = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
-    tomorrow_midnight = today_midnight + timedelta(days=1)
-    vdm_end = min(vdm_end_next_midnight, tomorrow_midnight)
-    if fetch_start_dt < clamped_end_dt and vdm_start < vdm_end:
+    acct_metric_totals = {"sends": 0, "deliveries": 0, "bounces": 0, "transient_bounces": 0, "complaints": 0, "opens": 0, "clicks": 0}
+    if vdm_start < vdm_end:
         try:
             vdm_metrics = [
                 ("q_send", "SEND", "sends"),
@@ -5968,31 +6317,19 @@ def _fetch_aws_ses_account_features(
                 ("q_open", "OPEN", "opens"),
                 ("q_click", "CLICK", "clicks"),
             ]
-
-            def _build_vdm_queries(s_dt: datetime, e_dt: datetime):
-                return [
-                    {
-                        "Id": qid,
-                        "Namespace": "VDM",
-                        "Metric": mname,
-                        "StartDate": s_dt,
-                        "EndDate": e_dt,
-                    }
-                    for qid, mname, _ in vdm_metrics
-                ]
-
-            try:
-                vdm_resp = ses_v2.batch_get_metric_data(Queries=_build_vdm_queries(vdm_start, vdm_end))
-            except Exception as first_exc:
-                fallback_end = today_midnight if vdm_start < today_midnight else clamped_end_dt.replace(minute=0, second=0, microsecond=0)
-                if fallback_end > vdm_start and fallback_end != vdm_end:
-                    vdm_end = fallback_end
-                    vdm_resp = ses_v2.batch_get_metric_data(Queries=_build_vdm_queries(vdm_start, fallback_end))
-                else:
-                    raise first_exc
-
+            vdm_queries = [
+                {
+                    "Id": qid,
+                    "Namespace": "VDM",
+                    "Metric": mname,
+                    "StartDate": vdm_start,
+                    "EndDate": vdm_end,
+                }
+                for qid, mname, _ in vdm_metrics
+            ]
+            vdm_results = _batch_get_vdm_metrics_chunked(ses_v2, vdm_queries)
             id_to_field = {qid: fld for qid, _, fld in vdm_metrics}
-            for res_item in vdm_resp.get("Results") or []:
+            for res_item in vdm_results:
                 fld = id_to_field.get(res_item.get("Id"))
                 if not fld:
                     continue
@@ -6000,82 +6337,84 @@ def _fetch_aws_ses_account_features(
                 vals = res_item.get("Values") or []
                 for t_obj, v_num in zip(tss, vals):
                     ts_iso = t_obj.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if hasattr(t_obj, "astimezone") else str(t_obj)
-                    b = _ensure_bucket(ts_iso, "sesv2_vdm")
+                    b = _ensure_bucket(ts_iso, "sesv2_vdm", force_utc_date=True)
                     val_i = int(round(float(v_num or 0)))
                     b[fld] += val_i
-                    if val_i > 0 and ts_iso[:10] >= from_date[:10]:
-                        vdm_has_data = True
+                    if ts_iso >= start_utc_iso and ts_iso <= end_utc_iso:
+                        acct_metric_totals[fld] = acct_metric_totals.get(fld, 0) + val_i
+                        if val_i > 0:
+                            vdm_has_data = True
         except Exception as exc:
-            warnings.append(f"SESv2 VDM Metrics: {str(exc)[:100]}")
+            warnings.append(f"SESv2 VDM Metrics: {str(exc)[:140]}")
 
-    # 2b. CloudWatch AWS/SES Metrics (also includes previous window for % Difference)
+    # 2b & 2c. Fall back to CloudWatch AWS/SES + SESv1 GetSendStatistics only when VDM returned no data
     cw_has_data = False
-    try:
-        cw = boto3.client("cloudwatch", region_name=reg, aws_access_key_id=ak, aws_secret_access_key=sk)
-        cw_defs = [
-            ("cw_send", "Send", "Sum", "sends"),
-            ("cw_deliv", "Delivery", "Sum", "deliveries"),
-            ("cw_bounce", "Bounce", "Sum", "bounces"),
-            ("cw_comp", "Complaint", "Sum", "complaints"),
-            ("cw_rej", "Reject", "Sum", "rejects"),
-            ("cw_open", "Open", "Sum", "opens"),
-            ("cw_click", "Click", "Sum", "clicks"),
-            ("cw_brate", "Reputation.BounceRate", "Average", "bounce_rate"),
-            ("cw_crate", "Reputation.ComplaintRate", "Average", "complaint_rate"),
-        ]
-        cw_queries = [
-            {
-                "Id": cid,
-                "MetricStat": {
-                    "Metric": {"Namespace": "AWS/SES", "MetricName": mname},
-                    "Period": 86400,
-                    "Stat": stat,
-                },
-                "ReturnData": True,
-            }
-            for cid, mname, stat, _ in cw_defs
-        ]
-        cw_resp = cw.get_metric_data(
-            MetricDataQueries=cw_queries,
-            StartTime=fetch_start_dt,
-            EndTime=end_dt + timedelta(seconds=1),
-        )
-        cw_field = {cid: fld for cid, _, _, fld in cw_defs}
-        for res_item in cw_resp.get("MetricDataResults") or []:
-            fld = cw_field.get(res_item.get("Id"))
-            if not fld:
-                continue
-            for t_obj, v_num in zip(res_item.get("Timestamps") or [], res_item.get("Values") or []):
-                ts_iso = t_obj.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if hasattr(t_obj, "astimezone") else str(t_obj)
-                b = _ensure_bucket(ts_iso, "cloudwatch")
-                if fld in ("bounce_rate", "complaint_rate"):
-                    b[fld] = round(float(v_num or 0.0) * 100.0, 4)
-                else:
-                    val_int = int(round(float(v_num or 0)))
-                    b[fld] += val_int
-                    if val_int > 0 and ts_iso[:10] >= from_date[:10]:
-                        cw_has_data = True
-    except Exception as exc:
-        warnings.append(f"CloudWatch AWS/SES: {str(exc)[:100]}")
+    if not vdm_has_data:
+        try:
+            cw = boto3.client("cloudwatch", region_name=reg, aws_access_key_id=ak, aws_secret_access_key=sk)
+            cw_defs = [
+                ("cw_send", "Send", "Sum", "sends"),
+                ("cw_deliv", "Delivery", "Sum", "deliveries"),
+                ("cw_bounce", "Bounce", "Sum", "bounces"),
+                ("cw_comp", "Complaint", "Sum", "complaints"),
+                ("cw_rej", "Reject", "Sum", "rejects"),
+                ("cw_open", "Open", "Sum", "opens"),
+                ("cw_click", "Click", "Sum", "clicks"),
+                ("cw_brate", "Reputation.BounceRate", "Average", "bounce_rate"),
+                ("cw_crate", "Reputation.ComplaintRate", "Average", "complaint_rate"),
+            ]
+            cw_queries = [
+                {
+                    "Id": cid,
+                    "MetricStat": {
+                        "Metric": {"Namespace": "AWS/SES", "MetricName": mname},
+                        "Period": 86400,
+                        "Stat": stat,
+                    },
+                    "ReturnData": True,
+                }
+                for cid, mname, stat, _ in cw_defs
+            ]
+            cw_resp = cw.get_metric_data(
+                MetricDataQueries=cw_queries,
+                StartTime=fetch_start_dt,
+                EndTime=end_dt + timedelta(seconds=1),
+            )
+            cw_field = {cid: fld for cid, _, _, fld in cw_defs}
+            for res_item in cw_resp.get("MetricDataResults") or []:
+                fld = cw_field.get(res_item.get("Id"))
+                if not fld:
+                    continue
+                for t_obj, v_num in zip(res_item.get("Timestamps") or [], res_item.get("Values") or []):
+                    ts_iso = t_obj.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if hasattr(t_obj, "astimezone") else str(t_obj)
+                    b = _ensure_bucket(ts_iso, "cloudwatch")
+                    if fld in ("bounce_rate", "complaint_rate"):
+                        b[fld] = round(float(v_num or 0.0) * 100.0, 4)
+                    else:
+                        val_int = int(round(float(v_num or 0)))
+                        b[fld] += val_int
+                        if val_int > 0 and ts_iso >= start_iso:
+                            cw_has_data = True
+        except Exception as exc:
+            warnings.append(f"CloudWatch AWS/SES: {str(exc)[:100]}")
 
-    # 2c. SESv1 GetSendStatistics (always available for last 14 days at 15-min intervals)
-    try:
-        stats_resp = ses_v1.get_send_statistics()
-        for dp in stats_resp.get("SendDataPoints") or []:
-            ts_obj = dp.get("Timestamp")
-            if not ts_obj:
-                continue
-            ts_utc = ts_obj.astimezone(timezone.utc) if hasattr(ts_obj, "astimezone") else start_dt
-            if ts_utc < start_dt or ts_utc > end_dt:
-                continue
-            ts_iso = ts_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
-            b = _ensure_bucket(ts_iso, "sesv1_stats")
-            b["sends"] += int(dp.get("DeliveryAttempts") or 0)
-            b["bounces"] += int(dp.get("Bounces") or 0)
-            b["complaints"] += int(dp.get("Complaints") or 0)
-            b["rejects"] += int(dp.get("Rejects") or 0)
-    except Exception as exc:
-        warnings.append(f"SESv1 GetSendStatistics: {str(exc)[:100]}")
+        try:
+            stats_resp = ses_v1.get_send_statistics()
+            for dp in stats_resp.get("SendDataPoints") or []:
+                ts_obj = dp.get("Timestamp")
+                if not ts_obj:
+                    continue
+                ts_utc = ts_obj.astimezone(timezone.utc) if hasattr(ts_obj, "astimezone") else start_dt
+                if ts_utc < start_dt or ts_utc > end_dt:
+                    continue
+                ts_iso = ts_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+                b = _ensure_bucket(ts_iso, "sesv1_stats")
+                b["sends"] += int(dp.get("DeliveryAttempts") or 0)
+                b["bounces"] += int(dp.get("Bounces") or 0)
+                b["complaints"] += int(dp.get("Complaints") or 0)
+                b["rejects"] += int(dp.get("Rejects") or 0)
+        except Exception as exc:
+            warnings.append(f"SESv1 GetSendStatistics: {str(exc)[:100]}")
 
     all_metric_rows = list(bucket_by_ts.values())
     for mr in all_metric_rows:
@@ -6084,15 +6423,27 @@ def _fetch_aws_ses_account_features(
         if mr["sends"] > 0 and mr["complaint_rate"] == 0.0 and mr["complaints"]:
             mr["complaint_rate"] = round((mr["complaints"] / mr["sends"]) * 100.0, 4)
 
-    _save_ses_aws_metrics_to_db(all_metric_rows)
-
-    # Choose preferred non-overlapping source for summary totals (VDM > CloudWatch > SESv1) within [from_date .. to_date]
-    in_range_rows = [
-        r for r in all_metric_rows
-        if (not from_date or r["metric_date"] >= from_date[:10]) and (not to_date or r["metric_date"] <= to_date[:10])
+    acct_key_db = aws_account_id or label
+    vdm_win_end_iso = (vdm_end - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ") if vdm_end > vdm_start else vdm_end.strftime("%Y-%m-%dT%H:%M:%SZ")
+    replace_wins = [
+        (acct_key_db, reg, "sesv2_vdm", vdm_start.strftime("%Y-%m-%dT%H:%M:%SZ"), vdm_win_end_iso),
+        (acct_key_db, reg, "cloudwatch", fetch_start_dt.strftime("%Y-%m-%dT%H:%M:%SZ"), (end_dt + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")),
     ]
+    _save_ses_aws_metrics_to_db(all_metric_rows, replace_windows=replace_wins)
+
+    # Choose preferred non-overlapping source for summary totals (VDM > CloudWatch > SESv1)
     pref_src = "sesv2_vdm" if vdm_has_data else ("cloudwatch" if cw_has_data else "sesv1_stats")
-    pref_rows = [r for r in in_range_rows if r["source"] == pref_src] or in_range_rows
+    if pref_src == "sesv2_vdm":
+        pref_rows = [
+            r for r in all_metric_rows
+            if r["source"] == "sesv2_vdm" and r["timestamp"] >= start_utc_iso and r["timestamp"] <= end_utc_iso
+        ]
+    else:
+        in_range_rows = [
+            r for r in all_metric_rows
+            if r["timestamp"] >= start_iso and r["timestamp"] <= end_iso
+        ]
+        pref_rows = [r for r in in_range_rows if r["source"] == pref_src] or in_range_rows
     totals = {
         "source": pref_src,
         "sent": sum(r["sends"] for r in pref_rows),
@@ -6200,23 +6551,30 @@ def _fetch_aws_ses_account_features(
                 next_id_tok = id_resp.get("NextToken")
                 if not next_id_tok:
                     break
-            for id_item in raw_v2_ids[:500]:
+            id_targets = raw_v2_ids[:500]
+            det_map: dict[str, dict] = {}
+            head_names = [str(it.get("IdentityName") or "") for it in id_targets[:100] if str(it.get("IdentityName") or "")]
+            if head_names:
+                def _fetch_id_detail(nm: str):
+                    try:
+                        return nm, ses_v2.get_email_identity(EmailIdentity=nm)
+                    except Exception:
+                        return nm, {}
+                with ThreadPoolExecutor(max_workers=min(12, len(head_names))) as id_pool:
+                    for nm_r, det_r in id_pool.map(_fetch_id_detail, head_names):
+                        if det_r:
+                            det_map[nm_r] = det_r
+            for id_item in id_targets:
                 iname = str(id_item.get("IdentityName") or "")
                 itype = str(id_item.get("IdentityType") or "")
                 is_send = bool(id_item.get("SendingEnabled"))
                 vstatus = str(id_item.get("VerificationStatus") or "")
-                dkim_st = ""
-                mf_dom = ""
-                cfg_name = ""
-                if len(identities_rows) < 100:
-                    try:
-                        det = ses_v2.get_email_identity(EmailIdentity=iname)
-                        dkim_st = str((det.get("DkimAttributes") or {}).get("Status") or "")
-                        mf_dom = str((det.get("MailFromAttributes") or {}).get("MailFromDomain") or "")
-                        cfg_name = str(det.get("ConfigurationSetName") or "")
-                        vstatus = str(det.get("VerificationStatus") or vstatus)
-                    except Exception:
-                        pass
+                det = det_map.get(iname) or {}
+                dkim_st = str((det.get("DkimAttributes") or {}).get("Status") or "")
+                mf_dom = str((det.get("MailFromAttributes") or {}).get("MailFromDomain") or "")
+                cfg_name = str(det.get("ConfigurationSetName") or "")
+                if det.get("VerificationStatus"):
+                    vstatus = str(det.get("VerificationStatus"))
                 identities_rows.append({
                     "account_id": aws_account_id or label,
                     "account_label": label,
@@ -6297,58 +6655,254 @@ def _fetch_aws_ses_account_features(
         except Exception as exc:
             warnings.append(f"SESv2 ConfigSets: {str(exc)[:100]}")
 
-        # 4b. VDM Dimension Breakdowns (ISP, Sending Identities, Configuration Sets)
-        if vdm_has_data or quota.get("vdm_enabled") is True:
-            try:
-                cur_vdm_start = start_dt.replace(hour=0, minute=0, second=0, microsecond=0)
-                if cur_vdm_start < vdm_end:
-                    dim_targets: list[tuple[str, str]] = [
-                        ("ISP", isp_name)
-                        for isp_name in ["Gmail", "Yahoo", "Outlook", "Hotmail", "Live", "AOL", "iCloud", "Comcast"]
-                    ]
-                    for id_row in identities_rows[:6]:
-                        iname = str(id_row.get("identity") or "").strip()
-                        if iname and not iname.startswith("("):
-                            dim_targets.append(("EMAIL_IDENTITY", iname))
-                    for cs_row in config_sets[:6]:
-                        cname = str(cs_row.get("name") or "").strip()
-                        if cname:
-                            dim_targets.append(("CONFIGURATION_SET", cname))
+    # 5. Collect Live SESv2 VDM Message Insights CSV Export (started earlier in parallel)
+    vdm_rows, vdm_warns = ([], [])
+    if vdm_export_future is not None:
+        try:
+            vdm_rows, vdm_warns = vdm_export_future.result()
+        except Exception as exc:
+            vdm_warns = [f"VDM Export: {str(exc)[:100]}"]
+        finally:
+            if vdm_export_pool is not None:
+                vdm_export_pool.shutdown(wait=False)
+    if vdm_warns:
+        warnings.extend(vdm_warns)
+
+    # 4b. VDM Dimension Breakdowns (ISP, Sending Identities, Configuration Sets, Tenants)
+    scope_clean = (dim_scope or "all").strip().lower()
+    scope_map = {
+        "all": ["ISP", "EMAIL_IDENTITY", "CONFIGURATION_SET", "TENANT_NAME"],
+        "isp": ["ISP"],
+        "identities": ["EMAIL_IDENTITY"],
+        "configuration_sets": ["CONFIGURATION_SET"],
+        "tenants": ["TENANT_NAME"],
+        "accounts": [],
+        "none": [],
+        "messages": [],
+    }
+    wanted_dim_types = scope_map.get(scope_clean, ["ISP", "EMAIL_IDENTITY", "CONFIGURATION_SET", "TENANT_NAME"])
+    if include_dimensions and wanted_dim_types and (vdm_has_data or quota.get("vdm_enabled") is not False):
+        try:
+            cur_vdm_start = cur_vdm_start_utc
+            cur_vdm_end = cur_vdm_end_utc
+            if cur_vdm_start < cur_vdm_end:
+                # Gather candidate identity, config set, and tenant names (cached + parallelized)
+                cand_identities: list[str] = []
+                seen_id_names: set[str] = set()
+                for id_row in identities_rows:
+                    iname = str(id_row.get("identity") or "").strip()
+                    if iname and not iname.startswith("(") and iname not in seen_id_names:
+                        seen_id_names.add(iname)
+                        cand_identities.append(iname)
+
+                cand_cfg_sets: list[str] = [str(c.get("name") or "").strip() for c in config_sets if str(c.get("name") or "").strip()]
+                cand_tenants: list[str] = []
+
+                cat_key = (aws_account_id or ak[:12], reg)
+                cached_cat = _SES_DIM_CATALOG_CACHE.get(cat_key)
+                if not cand_identities and cached_cat and (time.monotonic() - cached_cat[0]) < _SES_DIM_CATALOG_TTL_SECS:
+                    for iname in cached_cat[1]:
+                        if iname not in seen_id_names:
+                            seen_id_names.add(iname)
+                            cand_identities.append(iname)
+                    if not cand_cfg_sets:
+                        cand_cfg_sets = list(cached_cat[2])
+                    cand_tenants = list(cached_cat[3])
+                elif not cand_identities and any(dt in wanted_dim_types for dt in ("EMAIL_IDENTITY", "CONFIGURATION_SET", "TENANT_NAME")):
+                    def _list_ids_fast() -> list[str]:
+                        out_ids: list[str] = []
+                        nxt = None
+                        while len(out_ids) < 250:
+                            kw = {"PageSize": 100}
+                            if nxt:
+                                kw["NextToken"] = nxt
+                            resp_i = ses_v2.list_email_identities(**kw)
+                            for it in resp_i.get("EmailIdentities") or []:
+                                nm = str(it.get("IdentityName") or "").strip()
+                                if nm and nm not in out_ids:
+                                    out_ids.append(nm)
+                            nxt = resp_i.get("NextToken")
+                            if not nxt:
+                                break
+                        return out_ids
+
+                    def _list_cfgs_fast() -> list[str]:
+                        try:
+                            resp_c = ses_v2.list_configuration_sets(PageSize=50)
+                            return [str(x).strip() for x in (resp_c.get("ConfigurationSets") or [])[:50] if str(x).strip()]
+                        except Exception:
+                            return []
+
+                    def _list_tenants_fast() -> list[str]:
+                        try:
+                            if hasattr(ses_v2, "list_tenants"):
+                                resp_t = ses_v2.list_tenants(PageSize=50)
+                                return [str(ti.get("TenantName") or "").strip() for ti in (resp_t.get("Tenants") or [])[:50] if str(ti.get("TenantName") or "").strip()]
+                        except Exception:
+                            pass
+                        return []
+
+                    with ThreadPoolExecutor(max_workers=3) as cat_pool:
+                        f_ids = cat_pool.submit(_list_ids_fast)
+                        f_cfgs = cat_pool.submit(_list_cfgs_fast) if not cand_cfg_sets else None
+                        f_tens = cat_pool.submit(_list_tenants_fast)
+                        try:
+                            for iname in f_ids.result():
+                                if iname not in seen_id_names:
+                                    seen_id_names.add(iname)
+                                    cand_identities.append(iname)
+                        except Exception:
+                            pass
+                        if f_cfgs:
+                            cand_cfg_sets = f_cfgs.result()
+                        cand_tenants = f_tens.result()
+                    _SES_DIM_CATALOG_CACHE[cat_key] = (
+                        time.monotonic(),
+                        list(cand_identities),
+                        list(cand_cfg_sets),
+                        list(cand_tenants),
+                    )
+                elif "TENANT_NAME" in wanted_dim_types:
                     try:
                         if hasattr(ses_v2, "list_tenants"):
-                            t_resp = ses_v2.list_tenants(PageSize=20)
-                            for t_item in (t_resp.get("Tenants") or [])[:6]:
-                                tname = str(t_item.get("TenantName") or "").strip()
-                                if tname:
-                                    dim_targets.append(("TENANT_NAME", tname))
+                            t_resp = ses_v2.list_tenants(PageSize=50)
+                            cand_tenants = [str(t_item.get("TenantName") or "").strip() for t_item in (t_resp.get("Tenants") or [])[:50] if str(t_item.get("TenantName") or "").strip()]
                     except Exception:
                         pass
 
-                    dim_metrics_def = [
-                        ("SEND", "sends"),
-                        ("DELIVERY", "deliveries"),
-                        ("PERMANENT_BOUNCE", "permanent_bounces"),
-                        ("TRANSIENT_BOUNCE", "transient_bounces"),
-                        ("COMPLAINT", "complaints"),
-                        ("OPEN", "opens"),
-                        ("CLICK", "clicks"),
-                    ]
-                    q_list = []
-                    q_meta = {}
-                    for d_idx, (d_type, d_val) in enumerate(dim_targets):
-                        for m_idx, (m_api, m_fld) in enumerate(dim_metrics_def):
-                            qid = f"d{d_idx}_{m_idx}"
-                            q_list.append({
-                                "Id": qid,
-                                "Namespace": "VDM",
-                                "Metric": m_api,
-                                "Dimensions": {d_type: d_val},
-                                "StartDate": cur_vdm_start,
-                                "EndDate": vdm_end,
-                            })
-                            q_meta[qid] = (d_type, d_val, m_fld)
+                for vr in vdm_rows:
+                    fa = str(vr.get("fromaddress") or "").strip()
+                    if "@" in fa:
+                        dom_p = fa.split("@")[-1].strip()
+                        if dom_p and dom_p not in seen_id_names:
+                            seen_id_names.add(dom_p)
+                            cand_identities.append(dom_p)
 
-                    dim_buckets: dict[tuple[str, str, str], dict] = {}
+                # Validated AWS SESv2 VDM ISP dimension names (no Mail.ru / AT&T which cause BadRequestException)
+                isp_list = [
+                    "Gmail", "Yahoo", "Outlook", "Hotmail", "Live", "AOL", "iCloud",
+                    "Apple", "Comcast", "Proton", "ProtonMail", "Zoho", "GMX",
+                    "Yandex", "MailRu", "ATT", "Verizon", "Cox", "Other",
+                ]
+                pass1_targets: list[tuple[str, str]] = []
+                if "ISP" in wanted_dim_types:
+                    pass1_targets.extend(("ISP", x) for x in isp_list)
+                if "EMAIL_IDENTITY" in wanted_dim_types:
+                    pass1_targets.extend(("EMAIL_IDENTITY", x) for x in cand_identities[:250])
+                if "CONFIGURATION_SET" in wanted_dim_types:
+                    pass1_targets.extend(("CONFIGURATION_SET", x) for x in cand_cfg_sets[:50])
+                if "TENANT_NAME" in wanted_dim_types:
+                    pass1_targets.extend(("TENANT_NAME", x) for x in cand_tenants[:50])
+
+                # Pass 1: query SEND only (10 targets per API call in parallel) to discover every active target
+                p1_queries = []
+                p1_meta = {}
+                for d_idx, (d_type, d_val) in enumerate(pass1_targets):
+                    qid = f"p1_{d_idx}"
+                    p1_queries.append({
+                        "Id": qid,
+                        "Namespace": "VDM",
+                        "Metric": "SEND",
+                        "Dimensions": {d_type: d_val},
+                        "StartDate": cur_vdm_start,
+                        "EndDate": cur_vdm_end,
+                    })
+                    p1_meta[qid] = (d_type, d_val)
+
+                dim_buckets: dict[tuple[str, str, str], dict] = {}
+                active_targets: list[tuple[str, str]] = []
+                seen_active: set[tuple[str, str]] = set()
+                p1_send_totals: dict[tuple[str, str], int] = {}
+
+                if p1_queries:
+                    for res_item in _batch_get_vdm_metrics_chunked(ses_v2, p1_queries):
+                        meta = p1_meta.get(res_item.get("Id"))
+                        if not meta:
+                            continue
+                        d_type, d_val = meta
+                        t_sum = 0
+                        for t_obj, v_num in zip(res_item.get("Timestamps") or [], res_item.get("Values") or []):
+                            val_i = int(round(float(v_num or 0)))
+                            t_sum += val_i
+                            if val_i <= 0:
+                                continue
+                            m_date = t_obj.astimezone(timezone.utc).strftime("%Y-%m-%d") if hasattr(t_obj, "astimezone") else str(t_obj)[:10]
+                            bkey = (m_date, d_type, d_val)
+                            if bkey not in dim_buckets:
+                                dim_buckets[bkey] = {
+                                    "account_id": acct_key_db,
+                                    "account_label": label,
+                                    "region": reg,
+                                    "metric_date": m_date,
+                                    "dim_type": d_type,
+                                    "dim_value": d_val,
+                                    "sends": 0, "deliveries": 0, "permanent_bounces": 0,
+                                    "transient_bounces": 0, "complaints": 0, "opens": 0, "clicks": 0,
+                                }
+                            dim_buckets[bkey]["sends"] += val_i
+                        p1_send_totals[(d_type, d_val)] = t_sum
+                        if t_sum > 0 and (d_type, d_val) not in seen_active:
+                            seen_active.add((d_type, d_val))
+                            active_targets.append((d_type, d_val))
+
+                # Record 0-send identities too so inactive identities appear below active ones
+                if "EMAIL_IDENTITY" in wanted_dim_types:
+                    zero_id_added = 0
+                    end_utc_str = ed_utc_d.strftime("%Y-%m-%d")
+                    for iname in cand_identities:
+                        if zero_id_added >= 150:
+                            break
+                        if p1_send_totals.get(("EMAIL_IDENTITY", iname), 0) == 0:
+                            bkey = (end_utc_str, "EMAIL_IDENTITY", iname)
+                            if bkey not in dim_buckets:
+                                dim_buckets[bkey] = {
+                                    "account_id": acct_key_db,
+                                    "account_label": label,
+                                    "region": reg,
+                                    "metric_date": end_utc_str,
+                                    "dim_type": "EMAIL_IDENTITY",
+                                    "dim_value": iname,
+                                    "sends": 0, "deliveries": 0, "permanent_bounces": 0,
+                                    "transient_bounces": 0, "complaints": 0, "opens": 0, "clicks": 0,
+                                }
+                                zero_id_added += 1
+
+                # Pass 2: query ONLY metrics that had non-zero account totals (skips Opens/Clicks/Complaints when 0!)
+                all_dim_metrics = [
+                    ("DELIVERY", "deliveries", "deliveries"),
+                    ("PERMANENT_BOUNCE", "permanent_bounces", "bounces"),
+                    ("TRANSIENT_BOUNCE", "transient_bounces", "transient_bounces"),
+                    ("COMPLAINT", "complaints", "complaints"),
+                    ("OPEN", "opens", "opens"),
+                    ("CLICK", "clicks", "clicks"),
+                ]
+                dim_metrics_def = [
+                    (m_api, m_fld)
+                    for m_api, m_fld, acct_fld in all_dim_metrics
+                    if (m_api == "DELIVERY") or (not vdm_has_data) or (acct_metric_totals.get(acct_fld, 0) > 0)
+                ]
+                active_capped = (
+                    [t for t in active_targets if t[0] == "ISP"]
+                    + sorted([t for t in active_targets if t[0] == "EMAIL_IDENTITY"], key=lambda x: -p1_send_totals.get(x, 0))[:60]
+                    + [t for t in active_targets if t[0] == "CONFIGURATION_SET"][:30]
+                    + [t for t in active_targets if t[0] == "TENANT_NAME"][:30]
+                )
+                q_list = []
+                q_meta = {}
+                for d_idx, (d_type, d_val) in enumerate(active_capped):
+                    for m_idx, (m_api, m_fld) in enumerate(dim_metrics_def):
+                        qid = f"d{d_idx}_{m_idx}"
+                        q_list.append({
+                            "Id": qid,
+                            "Namespace": "VDM",
+                            "Metric": m_api,
+                            "Dimensions": {d_type: d_val},
+                            "StartDate": cur_vdm_start,
+                            "EndDate": cur_vdm_end,
+                        })
+                        q_meta[qid] = (d_type, d_val, m_fld)
+
+                if q_list:
                     for res_item in _batch_get_vdm_metrics_chunked(ses_v2, q_list):
                         meta = q_meta.get(res_item.get("Id"))
                         if not meta:
@@ -6362,39 +6916,23 @@ def _fetch_aws_ses_account_features(
                             bkey = (m_date, d_type, d_val)
                             if bkey not in dim_buckets:
                                 dim_buckets[bkey] = {
-                                    "account_id": aws_account_id or label,
+                                    "account_id": acct_key_db,
                                     "account_label": label,
                                     "region": reg,
                                     "metric_date": m_date,
                                     "dim_type": d_type,
                                     "dim_value": d_val,
-                                    "sends": 0,
-                                    "deliveries": 0,
-                                    "permanent_bounces": 0,
-                                    "transient_bounces": 0,
-                                    "complaints": 0,
-                                    "opens": 0,
-                                    "clicks": 0,
+                                    "sends": 0, "deliveries": 0, "permanent_bounces": 0,
+                                    "transient_bounces": 0, "complaints": 0, "opens": 0, "clicks": 0,
                                 }
                             dim_buckets[bkey][m_fld] += val_i
-                    if dim_buckets:
-                        _save_ses_vdm_dimensions_to_db(list(dim_buckets.values()))
-            except Exception as exc:
-                warnings.append(f"SESv2 VDM Dimensions: {str(exc)[:100]}")
 
-    # 5. Live SESv2 VDM Message Insights CSV Export (Exact 21-column AWS SES dashboard export)
-    vdm_rows, vdm_warns = ([], [])
-    if include_vdm_export:
-        vdm_rows, vdm_warns = _fetch_sesv2_message_insights_export(
-            ses_v2=ses_v2,
-            reg=reg,
-            label=label,
-            aws_account_id=aws_account_id or label,
-            start_dt=start_dt,
-            end_dt=end_dt,
-        )
-    if vdm_warns:
-        warnings.extend(vdm_warns)
+                _save_ses_vdm_dimensions_to_db(
+                    list(dim_buckets.values()),
+                    clear_scope=(acct_key_db, reg, sd_utc_d.strftime("%Y-%m-%d"), ed_utc_d.strftime("%Y-%m-%d"), wanted_dim_types),
+                )
+        except Exception as exc:
+            warnings.append(f"SESv2 VDM Dimensions: {str(exc)[:140]}")
 
     # 6. Optional S3 Raw SES Event Log Pull (for Firehose/SNS->S3 full 18-col logs)
     s3_ingested = 0
@@ -7306,22 +7844,35 @@ async def ses_reports_sync_aws(request: Request):
                 "s3_prefix": data.get("s3_prefix") or "",
             }]
 
-        from_date = (data.get("from_date") or data.get("start_date") or datetime.now().strftime("%Y-%m-%d")).strip()[:10]
+        tz_offset_minutes = _clamp_tz_offset_minutes(data.get("tz_offset_minutes", 0))
+        local_today = (datetime.now(timezone.utc) - timedelta(minutes=tz_offset_minutes)).strftime("%Y-%m-%d")
+        from_date = (data.get("from_date") or data.get("start_date") or local_today).strip()[:10]
         to_date = (data.get("to_date") or data.get("end_date") or from_date).strip()[:10]
-        sync_s3 = bool(data.get("sync_s3", True))
+        sync_s3 = bool(data.get("sync_s3", False))
+        include_vdm_export = bool(data.get("include_vdm_export", True))
+        include_suppression = bool(data.get("include_suppression", False))
+        include_identities = bool(data.get("include_identities", False))
 
-        synced = []
-        for acc in accounts:
-            if not isinstance(acc, dict):
-                continue
-            res = await asyncio.to_thread(
-                _fetch_aws_ses_account_features,
-                acc,
-                from_date,
-                to_date,
-                sync_s3,
-            )
-            synced.append({
+        valid_accs = [acc for acc in accounts if isinstance(acc, dict)]
+        results_list = await asyncio.gather(
+            *[
+                asyncio.to_thread(
+                    _fetch_aws_ses_account_features,
+                    acc,
+                    from_date,
+                    to_date,
+                    sync_s3,
+                    include_vdm_export,
+                    include_suppression,
+                    include_identities,
+                    tz_offset_minutes=tz_offset_minutes,
+                    include_dimensions=True,
+                )
+                for acc in valid_accs
+            ]
+        )
+        synced = [
+            {
                 "ok": res.get("ok"),
                 "label": res.get("label"),
                 "account_id": res.get("account_id"),
@@ -7337,7 +7888,9 @@ async def ses_reports_sync_aws(request: Request):
                 "s3_ingested": res.get("s3_ingested", 0),
                 "warnings": res.get("warnings") or [],
                 "error": res.get("error") or "",
-            })
+            }
+            for res in results_list
+        ]
 
         return {"ok": True, "accounts": synced}
     except Exception as exc:
@@ -7435,6 +7988,7 @@ def _aggregate_ses_period_metrics(
     region_filter: str = "all",
     acct_ids: Optional[list[str]] = None,
     acct_labels: Optional[list[str]] = None,
+    tz_offset_minutes: int = 0,
 ) -> dict:
     has_msg_filter = bool(email_filter or message_id_filter)
     summary_rows = _query_ses_events(
@@ -7456,44 +8010,12 @@ def _aggregate_ses_period_metrics(
     ev_opens = sum(1 for r in summary_rows if r.get("event_type") == "Open")
     ev_clicks = sum(1 for r in summary_rows if r.get("event_type") == "Click")
 
-    vdm_summary_rows = _query_vdm_insights(
-        start_date=start_date,
-        end_date=end_date,
-        categories=SES_ALL_CATEGORIES,
-        email_filter=email_filter,
-        message_id_filter=message_id_filter,
-        region_filter=region_filter,
-        account_ids=acct_ids,
-        account_labels=acct_labels,
-    )
-    vdm_sent = len(vdm_summary_rows)
-    vdm_delivered = sum(
-        1 for r in vdm_summary_rows
-        if str(r.get("delivered") or "").lower() == "true" or str(r.get("last_delivery_event") or "").upper() == "DELIVERY"
-    )
-    vdm_trans = sum(
-        1 for r in vdm_summary_rows
-        if "TRANSIENT" in str(r.get("last_delivery_event") or "").upper()
-        or "TRANSIENT" in str(r.get("bounce_sub_type") or "").upper()
-    )
-    vdm_bounced = sum(
-        1 for r in vdm_summary_rows
-        if str(r.get("bounced") or "").lower() == "true" or "BOUNCE" in str(r.get("last_delivery_event") or "").upper()
-    )
-    vdm_perm = max(0, vdm_bounced - vdm_trans)
-    vdm_complaints = sum(
-        1 for r in vdm_summary_rows
-        if str(r.get("complained") or "").lower() == "true" or str(r.get("last_delivery_event") or "").upper() == "COMPLAINT"
-    )
-    vdm_opens = sum(
-        1 for r in vdm_summary_rows
-        if str(r.get("opened") or "").lower() == "true" or str(r.get("last_engagement_event") or "").upper() == "OPEN"
-    )
-    vdm_clicks = sum(
-        1 for r in vdm_summary_rows
-        if str(r.get("clicked") or "").lower() == "true" or str(r.get("last_engagement_event") or "").upper() == "CLICK"
-    )
-    vdm_rejected = sum(1 for r in vdm_summary_rows if str(r.get("last_delivery_event") or "").upper() == "REJECT")
+    tz_off = _clamp_tz_offset_minutes(tz_offset_minutes)
+    vdm_summary_rows: list[dict] = []
+    vdm_sent = vdm_delivered = vdm_trans = vdm_bounced = vdm_perm = vdm_complaints = vdm_opens = vdm_clicks = vdm_rejected = 0
+
+    agg_start_ts = f"{start_date[:10]}T00:00:00Z" if start_date else ""
+    agg_end_ts = f"{(end_date or start_date)[:10]}T23:59:59Z" if start_date else ""
 
     aws_metrics = _query_ses_aws_metrics(
         start_date=start_date,
@@ -7501,7 +8023,50 @@ def _aggregate_ses_period_metrics(
         region_filter=region_filter,
         account_ids=acct_ids,
         account_labels=acct_labels,
+        start_ts=agg_start_ts,
+        end_ts=agg_end_ts,
     )
+
+    by_acc_src_check = sum(int(x.get("sends") or 0) for x in aws_metrics)
+    if has_msg_filter or by_acc_src_check == 0:
+        vdm_summary_rows = _query_vdm_insights(
+            start_date=start_date,
+            end_date=end_date,
+            categories=SES_ALL_CATEGORIES,
+            email_filter=email_filter,
+            message_id_filter=message_id_filter,
+            region_filter=region_filter,
+            account_ids=acct_ids,
+            account_labels=acct_labels,
+        )
+        vdm_sent = len(vdm_summary_rows)
+        vdm_delivered = sum(
+            1 for r in vdm_summary_rows
+            if str(r.get("delivered") or "").lower() == "true" or str(r.get("last_delivery_event") or "").upper() == "DELIVERY"
+        )
+        vdm_trans = sum(
+            1 for r in vdm_summary_rows
+            if "TRANSIENT" in str(r.get("last_delivery_event") or "").upper()
+            or "TRANSIENT" in str(r.get("bounce_sub_type") or "").upper()
+        )
+        vdm_bounced = sum(
+            1 for r in vdm_summary_rows
+            if str(r.get("bounced") or "").lower() == "true" or "BOUNCE" in str(r.get("last_delivery_event") or "").upper()
+        )
+        vdm_perm = max(0, vdm_bounced - vdm_trans)
+        vdm_complaints = sum(
+            1 for r in vdm_summary_rows
+            if str(r.get("complained") or "").lower() == "true" or str(r.get("last_delivery_event") or "").upper() == "COMPLAINT"
+        )
+        vdm_opens = sum(
+            1 for r in vdm_summary_rows
+            if str(r.get("opened") or "").lower() == "true" or str(r.get("last_engagement_event") or "").upper() == "OPEN"
+        )
+        vdm_clicks = sum(
+            1 for r in vdm_summary_rows
+            if str(r.get("clicked") or "").lower() == "true" or str(r.get("last_engagement_event") or "").upper() == "CLICK"
+        )
+        vdm_rejected = sum(1 for r in vdm_summary_rows if str(r.get("last_delivery_event") or "").upper() == "REJECT")
     by_acc_src: dict[tuple[str, str, str], list[dict]] = {}
     for m in aws_metrics:
         by_acc_src.setdefault((m["account_id"], m["region"], m["source"]), []).append(m)
@@ -7584,16 +8149,16 @@ def _aggregate_ses_period_metrics(
     opens_cnt = max(ev_opens, vdm_opens) if has_msg_filter else max(ev_opens, vdm_opens, m_opens)
     clicks_cnt = max(ev_clicks, vdm_clicks) if has_msg_filter else max(ev_clicks, vdm_clicks, m_clicks)
 
-    # Fill daily buckets with VDM/event row counts if higher or no metric rows existed
-    for r in vdm_summary_rows:
-        ed = str(r.get("event_date") or r.get("sendtimestamp") or "")[:10]
+    # Fill daily buckets with VDM/event row counts if no metric rows existed
+    for r in (vdm_summary_rows if m_sent == 0 else []):
+        ed = _utc_ts_to_local_date(r.get("sendtimestamp") or r.get("event_date"), tz_off)
         if not ed:
             continue
         dbkt = by_date_m.setdefault(ed, {
             "sent": 0, "delivered": 0, "permanent_bounces": 0, "transient_bounces": 0,
             "complaints": 0, "rejected": 0, "opens": 0, "clicks": 0,
         })
-        if ed not in by_date_m or m_sent == 0:
+        if m_sent == 0:
             dbkt["sent"] += 1
             if str(r.get("delivered") or "").lower() == "true" or str(r.get("last_delivery_event") or "").upper() == "DELIVERY":
                 dbkt["delivered"] += 1
@@ -7678,8 +8243,10 @@ def _build_dim_breakdown_rows(
         elif dim_type == "EMAIL_IDENTITY":
             from_v = str(r.get("fromaddress") or "").strip()
             k = from_v.split("@")[-1] if "@" in from_v else (from_v or "Unknown")
-        else:
+        elif dim_type == "CONFIGURATION_SET":
             k = str(r.get("configuration_set") or "").strip() or "(Default)"
+        else:
+            continue
         b = agg_ins.setdefault(k, {
             "name": k, "sent": 0, "delivered": 0, "complaints": 0,
             "transient_bounces": 0, "permanent_bounces": 0, "opens": 0, "clicks": 0,
@@ -7726,7 +8293,7 @@ def _build_dim_breakdown_rows(
             "click_rate": _safe_rate_pct(click_v, deliv_v),
         })
     merged.sort(key=lambda x: (-x["sent"], x["name"].lower()))
-    return merged[:100]
+    return merged[:250]
 
 
 @app.post("/api/ses-reports/query")
@@ -7746,6 +8313,7 @@ async def ses_reports_query(request: Request):
         message_id_filter = (data.get("message_id") or "").strip()
         region_filter = (data.get("region") or "all").strip()
         sync_metrics = bool(data.get("sync_metrics"))
+        tz_offset_minutes = _clamp_tz_offset_minutes(data.get("tz_offset_minutes", 0))
 
         accounts = data.get("accounts") if isinstance(data.get("accounts"), list) else []
         if not accounts and (data.get("aws_access_key") or "").strip() and (data.get("aws_secret_key") or "").strip():
@@ -7762,6 +8330,8 @@ async def ses_reports_query(request: Request):
             if isinstance(a, dict) and (a.get("access_key") or "").strip() and (a.get("secret_key") or "").strip()
         ]
         if sync_metrics and valid_live_accs and start_date:
+            sync_messages = bool(data.get("sync_messages", False))
+            dim_scope = (data.get("dim_scope") or "all").strip().lower()
             sync_tasks = [
                 asyncio.to_thread(
                     _fetch_aws_ses_account_features,
@@ -7769,9 +8339,12 @@ async def ses_reports_query(request: Request):
                     start_date,
                     end_date or start_date,
                     False,
+                    sync_messages,
                     False,
                     False,
-                    False,
+                    tz_offset_minutes=tz_offset_minutes,
+                    include_dimensions=(dim_scope not in ("none", "accounts", "messages")),
+                    dim_scope=dim_scope,
                 )
                 for acc in valid_live_accs[:10]
             ]
@@ -7803,6 +8376,7 @@ async def ses_reports_query(request: Request):
             region_filter=region_filter,
             account_ids=acct_ids,
             account_labels=acct_labels,
+            limit=None if (email_filter or message_id_filter) else 200,
         )
 
         cur_agg = _aggregate_ses_period_metrics(
@@ -7813,13 +8387,15 @@ async def ses_reports_query(request: Request):
             region_filter=region_filter,
             acct_ids=acct_ids,
             acct_labels=acct_labels,
+            tz_offset_minutes=tz_offset_minutes,
         )
 
         prev_start = ""
         prev_end = ""
         span_days = 1
+        local_today_d = (datetime.now(timezone.utc) - timedelta(minutes=tz_offset_minutes)).date()
         try:
-            sd_obj = datetime.strptime(start_date, "%Y-%m-%d").date() if start_date else datetime.now().date()
+            sd_obj = datetime.strptime(start_date, "%Y-%m-%d").date() if start_date else local_today_d
             ed_obj = datetime.strptime(end_date, "%Y-%m-%d").date() if end_date else sd_obj
             if ed_obj < sd_obj:
                 ed_obj = sd_obj
@@ -7829,7 +8405,7 @@ async def ses_reports_query(request: Request):
             prev_start = prev_sd_obj.strftime("%Y-%m-%d")
             prev_end = prev_ed_obj.strftime("%Y-%m-%d")
         except Exception:
-            sd_obj = ed_obj = datetime.now().date()
+            sd_obj = ed_obj = local_today_d
 
         prev_agg = _aggregate_ses_period_metrics(
             start_date=prev_start,
@@ -7839,6 +8415,7 @@ async def ses_reports_query(request: Request):
             region_filter=region_filter,
             acct_ids=acct_ids,
             acct_labels=acct_labels,
+            tz_offset_minutes=tz_offset_minutes,
         ) if prev_start else {"sent": 0, "delivered": 0, "permanent_bounces": 0, "transient_bounces": 0, "bounced": 0, "complaints": 0, "opens": 0, "clicks": 0}
 
         # Chronological UTC daily timeseries across selected range
@@ -8060,6 +8637,402 @@ async def ses_reports_query(request: Request):
         return JSONResponse({"ok": False, "error": f"Failed to query SES reports: {exc}"}, status_code=500)
 
 
+_XLSX_INVALID_CHARS_RE = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]")
+
+
+def _xlsx_col_letter(col_idx: int) -> str:
+    res = ""
+    n = col_idx
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        res = chr(65 + rem) + res
+    return res
+
+
+def _xlsx_escape_text(val) -> str:
+    s = "" if val is None else str(val)
+    s = _XLSX_INVALID_CHARS_RE.sub("", s)
+    return html.escape(s, quote=False)
+
+
+def _xlsx_safe_sheet_name(name: str, fallback_idx: int, used: set[str]) -> str:
+    cleaned = re.sub(r"[:\\/?*\[\]]+", " ", (name or "").strip()).strip()[:31] or f"Sheet{fallback_idx}"
+    cand = cleaned
+    n = 2
+    while cand.lower() in used:
+        sfx = f" ({n})"
+        cand = cleaned[: max(1, 31 - len(sfx))] + sfx
+        n += 1
+    used.add(cand.lower())
+    return cand
+
+
+def _build_styled_xlsx(sheets: list[dict]) -> bytes:
+    """Build native OOXML .xlsx workbook with full cell/font/border colors using stdlib zipfile."""
+    if not sheets:
+        sheets = [{"name": "Report", "headers": ["Info"], "rows": [[{"v": "No data", "s": 4}]]}]
+
+    styles_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <numFmts count="2">
+    <numFmt numFmtId="164" formatCode="#,##0"/>
+    <numFmt numFmtId="165" formatCode="0.00&quot;%&quot;"/>
+  </numFmts>
+  <fonts count="13">
+    <font><sz val="10"/><color rgb="FF0F172A"/><name val="Calibri"/></font>
+    <font><b/><sz val="13"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
+    <font><i/><sz val="9.5"/><color rgb="FF334155"/><name val="Calibri"/></font>
+    <font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
+    <font><b/><sz val="10"/><color rgb="FF059669"/><name val="Calibri"/></font>
+    <font><b/><sz val="10"/><color rgb="FFE11D48"/><name val="Calibri"/></font>
+    <font><b/><sz val="10"/><color rgb="FF9333EA"/><name val="Calibri"/></font>
+    <font><b/><sz val="10"/><color rgb="FFD97706"/><name val="Calibri"/></font>
+    <font><b/><sz val="10"/><color rgb="FF0D9488"/><name val="Calibri"/></font>
+    <font><b/><sz val="10"/><color rgb="FFEA580C"/><name val="Calibri"/></font>
+    <font><b/><sz val="10"/><color rgb="FF166534"/><name val="Calibri"/></font>
+    <font><b/><sz val="10"/><color rgb="FF92400E"/><name val="Calibri"/></font>
+    <font><b/><sz val="10"/><color rgb="FF0369A1"/><name val="Calibri"/></font>
+  </fonts>
+  <fills count="13">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFEA580C"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF0F172A"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFFFFFFF"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF8FAFC"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFECFDF5"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFFFF1F2"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFFAF5FF"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFFFFBEB"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF0FDFA"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFFFF7ED"/></patternFill></fill>
+  </fills>
+  <borders count="4">
+    <border><left/><right/><top/><bottom/><diagonal/></border>
+    <border>
+      <left style="thin"><color rgb="FFE2E8F0"/></left>
+      <right style="thin"><color rgb="FFE2E8F0"/></right>
+      <top style="thin"><color rgb="FFE2E8F0"/></top>
+      <bottom style="thin"><color rgb="FFE2E8F0"/></bottom>
+    </border>
+    <border>
+      <left style="thin"><color rgb="FF1E293B"/></left>
+      <right style="thin"><color rgb="FF1E293B"/></right>
+      <top style="thin"><color rgb="FF1E293B"/></top>
+      <bottom style="medium"><color rgb="FF38BDF8"/></bottom>
+    </border>
+    <border>
+      <left style="thin"><color rgb="FFCBD5E1"/></left>
+      <right style="thin"><color rgb="FFCBD5E1"/></right>
+      <top style="medium"><color rgb="FF0284C7"/></top>
+      <bottom style="medium"><color rgb="FF0284C7"/></bottom>
+    </border>
+  </borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="28">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="3" fillId="4" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="0" fillId="5" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="0" fillId="6" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="4" fillId="7" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="4" fillId="7" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="5" fillId="8" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="5" fillId="8" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="6" fillId="9" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="6" fillId="9" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="7" fillId="10" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="7" fillId="10" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="8" fillId="11" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="8" fillId="11" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="9" fillId="12" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="9" fillId="12" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="10" fillId="7" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="11" fillId="10" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="5" fillId="8" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="8" fillId="11" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="12" fillId="3" borderId="3" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="12" fillId="3" borderId="3" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="3" fillId="4" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center" wrapText="1"/></xf>
+  </cellXfs>
+  <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>"""
+
+    used_names: set[str] = set()
+    prepared_sheets = []
+    for idx, sh in enumerate(sheets, start=1):
+        sname = _xlsx_safe_sheet_name(sh.get("name") or f"Sheet{idx}", idx, used_names)
+        headers = list(sh.get("headers") or ["Value"])
+        rows = list(sh.get("rows") or [])
+        ncols = max(1, len(headers))
+        col_widths = [max(len(str(h)) + 4, 11) for h in headers]
+        for r in rows[:500]:
+            for ci in range(min(len(r), ncols)):
+                cell_v = r[ci].get("v") if isinstance(r[ci], dict) else r[ci]
+                w = min(48, max(col_widths[ci], len(str(cell_v or "")) + 3))
+                col_widths[ci] = w
+
+        xml_rows = []
+        merges = []
+        row_num = 1
+        title_txt = str(sh.get("title") or "").strip()
+        subtitle_txt = str(sh.get("subtitle") or "").strip()
+        if title_txt:
+            last_col = _xlsx_col_letter(ncols)
+            cells_t = [f'<c r="A{row_num}" s="1" t="inlineStr"><is><t xml:space="preserve">{_xlsx_escape_text(title_txt)}</t></is></c>']
+            for ci in range(2, ncols + 1):
+                cells_t.append(f'<c r="{_xlsx_col_letter(ci)}{row_num}" s="1"/>')
+            xml_rows.append(f'<row r="{row_num}" ht="26" customHeight="1">{"".join(cells_t)}</row>')
+            if ncols > 1:
+                merges.append(f"A{row_num}:{last_col}{row_num}")
+            row_num += 1
+        if subtitle_txt:
+            last_col = _xlsx_col_letter(ncols)
+            cells_s = [f'<c r="A{row_num}" s="2" t="inlineStr"><is><t xml:space="preserve">{_xlsx_escape_text(subtitle_txt)}</t></is></c>']
+            for ci in range(2, ncols + 1):
+                cells_s.append(f'<c r="{_xlsx_col_letter(ci)}{row_num}" s="2"/>')
+            xml_rows.append(f'<row r="{row_num}" ht="20" customHeight="1">{"".join(cells_s)}</row>')
+            if ncols > 1:
+                merges.append(f"A{row_num}:{last_col}{row_num}")
+            row_num += 1
+        if title_txt or subtitle_txt:
+            row_num += 1
+
+        hdr_row_num = row_num
+        right_align_hdrs = set(sh.get("right_cols") or [])
+        hdr_cells = []
+        for ci, h in enumerate(headers, start=1):
+            col_l = _xlsx_col_letter(ci)
+            st_i = 27 if (ci - 1) in right_align_hdrs else 3
+            hdr_cells.append(f'<c r="{col_l}{hdr_row_num}" s="{st_i}" t="inlineStr"><is><t xml:space="preserve">{_xlsx_escape_text(h)}</t></is></c>')
+        xml_rows.append(f'<row r="{hdr_row_num}" ht="23" customHeight="1">{"".join(hdr_cells)}</row>')
+        row_num += 1
+
+        for r in rows:
+            c_xml = []
+            for ci in range(1, ncols + 1):
+                col_l = _xlsx_col_letter(ci)
+                raw_cell = r[ci - 1] if ci - 1 < len(r) else ""
+                if isinstance(raw_cell, dict):
+                    val = raw_cell.get("v", "")
+                    st_id = int(raw_cell.get("s", 4))
+                else:
+                    val = raw_cell
+                    st_id = 4
+                if isinstance(val, bool):
+                    c_xml.append(f'<c r="{col_l}{row_num}" s="{st_id}" t="inlineStr"><is><t>{"true" if val else "false"}</t></is></c>')
+                elif isinstance(val, (int, float)):
+                    c_xml.append(f'<c r="{col_l}{row_num}" s="{st_id}"><v>{val}</v></c>')
+                else:
+                    c_xml.append(f'<c r="{col_l}{row_num}" s="{st_id}" t="inlineStr"><is><t xml:space="preserve">{_xlsx_escape_text(val)}</t></is></c>')
+            xml_rows.append(f'<row r="{row_num}" ht="19" customHeight="1">{"".join(c_xml)}</row>')
+            row_num += 1
+
+        cols_xml = "<cols>" + "".join(
+            f'<col min="{ci}" max="{ci}" width="{min(52, max(10, col_widths[ci - 1]))}" customWidth="1"/>'
+            for ci in range(1, ncols + 1)
+        ) + "</cols>"
+        merge_xml = f'<mergeCells count="{len(merges)}">' + "".join(f'<mergeCell ref="{m}"/>' for m in merges) + "</mergeCells>" if merges else ""
+        last_col = _xlsx_col_letter(ncols)
+        last_row = max(hdr_row_num, row_num - 1)
+        sheet_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            f'<sheetViews><sheetView workbookViewId="0"><pane ySplit="{hdr_row_num}" topLeftCell="A{hdr_row_num + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
+            '<sheetFormatPr defaultRowHeight="19"/>'
+            f'{cols_xml}'
+            f'<sheetData>{"".join(xml_rows)}</sheetData>'
+            f'<autoFilter ref="A{hdr_row_num}:{last_col}{last_row}"/>'
+            f'{merge_xml}'
+            '</worksheet>'
+        )
+        prepared_sheets.append({"id": idx, "name": sname, "xml": sheet_xml})
+
+    ct_overrides = "".join(
+        f'<Override PartName="/xl/worksheets/sheet{sh["id"]}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        for sh in prepared_sheets
+    )
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+        f'{ct_overrides}</Types>'
+    )
+    root_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+        '</Relationships>'
+    )
+    wb_sheets = "".join(
+        f'<sheet name="{_xlsx_escape_text(sh["name"])}" sheetId="{sh["id"]}" r:id="rId{sh["id"]}"/>'
+        for sh in prepared_sheets
+    )
+    workbook_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        f'<sheets>{wb_sheets}</sheets></workbook>'
+    )
+    wb_rels_items = "".join(
+        f'<Relationship Id="rId{sh["id"]}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{sh["id"]}.xml"/>'
+        for sh in prepared_sheets
+    )
+    styles_rel_id = f"rId{len(prepared_sheets) + 1}"
+    wb_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        f'{wb_rels_items}'
+        f'<Relationship Id="{styles_rel_id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+        '</Relationships>'
+    )
+
+    out_buf = io.BytesIO()
+    with zipfile.ZipFile(out_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", content_types.encode("utf-8"))
+        zf.writestr("_rels/.rels", root_rels.encode("utf-8"))
+        zf.writestr("xl/workbook.xml", workbook_xml.encode("utf-8"))
+        zf.writestr("xl/_rels/workbook.xml.rels", wb_rels.encode("utf-8"))
+        zf.writestr("xl/styles.xml", styles_xml.encode("utf-8"))
+        for sh in prepared_sheets:
+            zf.writestr(f'xl/worksheets/sheet{sh["id"]}.xml', sh["xml"].encode("utf-8"))
+    return out_buf.getvalue()
+
+
+def _format_vdm_breakdown_xlsx_sheet(
+    sheet_name: str,
+    title: str,
+    subtitle: str,
+    entity_header: str,
+    rows: list[dict],
+) -> dict:
+    headers = [
+        entity_header,
+        "Send volume",
+        "Delivered",
+        "Delivery %",
+        "Complaints",
+        "Complaint %",
+        "Transient bounces",
+        "Transient bounce %",
+        "Permanent bounces",
+        "Permanent bounce %",
+        "Opens",
+        "Open %",
+        "Clicks",
+        "Click %",
+    ]
+    right_cols = set(range(1, len(headers)))
+    styled_rows = []
+    tot_s = tot_d = tot_c = tot_tb = tot_pb = tot_o = tot_cl = 0
+    for idx, r in enumerate(rows):
+        zebra = (idx % 2 == 1)
+        txt_s = 5 if zebra else 4
+        num_s = 7 if zebra else 6
+        s_v = int(r.get("sent") or 0)
+        d_v = int(r.get("delivered") or 0)
+        c_v = int(r.get("complaints") or 0)
+        tb_v = int(r.get("transient_bounces") or 0)
+        pb_v = int(r.get("permanent_bounces") or 0)
+        o_v = int(r.get("opens") or 0)
+        cl_v = int(r.get("clicks") or 0)
+        tot_s += s_v; tot_d += d_v; tot_c += c_v; tot_tb += tb_v; tot_pb += pb_v; tot_o += o_v; tot_cl += cl_v
+        deliv_r = f"{_safe_rate_pct(d_v, s_v)}%" if s_v > 0 and _safe_rate_pct(d_v, s_v) is not None else "-"
+        comp_r = f"{_safe_rate_pct(c_v, s_v)}%" if s_v > 0 and _safe_rate_pct(c_v, s_v) is not None else "-"
+        tb_r = f"{_safe_rate_pct(tb_v, s_v)}%" if s_v > 0 and _safe_rate_pct(tb_v, s_v) is not None else "-"
+        pb_r = f"{_safe_rate_pct(pb_v, s_v)}%" if s_v > 0 and _safe_rate_pct(pb_v, s_v) is not None else "-"
+        open_r = f"{_safe_rate_pct(o_v, d_v)}%" if o_v > 0 and d_v > 0 else "-"
+        clk_r = f"{_safe_rate_pct(cl_v, d_v)}%" if cl_v > 0 and d_v > 0 else "-"
+        styled_rows.append([
+            {"v": r.get("name") or r.get("account_label") or "-", "s": txt_s},
+            {"v": s_v, "s": num_s},
+            {"v": d_v, "s": 9 if d_v > 0 else num_s},
+            {"v": deliv_r, "s": 10 if d_v > 0 else 8},
+            {"v": c_v, "s": 11 if c_v > 0 else num_s},
+            {"v": comp_r, "s": 12 if c_v > 0 else 8},
+            {"v": tb_v, "s": 13 if tb_v > 0 else num_s},
+            {"v": tb_r, "s": 14 if tb_v > 0 else 8},
+            {"v": pb_v, "s": 15 if pb_v > 0 else num_s},
+            {"v": pb_r, "s": 16 if pb_v > 0 else 8},
+            {"v": o_v, "s": 17 if o_v > 0 else num_s},
+            {"v": open_r, "s": 18 if o_v > 0 else 8},
+            {"v": cl_v, "s": 19 if cl_v > 0 else num_s},
+            {"v": clk_r, "s": 20 if cl_v > 0 else 8},
+        ])
+    if len(rows) > 1:
+        styled_rows.append([
+            {"v": f"TOTAL ({len(rows)} items)", "s": 26},
+            {"v": tot_s, "s": 25},
+            {"v": tot_d, "s": 25},
+            {"v": f"{_safe_rate_pct(tot_d, tot_s)}%" if tot_s > 0 else "-", "s": 25},
+            {"v": tot_c, "s": 25},
+            {"v": f"{_safe_rate_pct(tot_c, tot_s)}%" if tot_s > 0 else "-", "s": 25},
+            {"v": tot_tb, "s": 25},
+            {"v": f"{_safe_rate_pct(tot_tb, tot_s)}%" if tot_s > 0 else "-", "s": 25},
+            {"v": tot_pb, "s": 25},
+            {"v": f"{_safe_rate_pct(tot_pb, tot_s)}%" if tot_s > 0 else "-", "s": 25},
+            {"v": tot_o, "s": 25},
+            {"v": f"{_safe_rate_pct(tot_o, tot_d)}%" if tot_o > 0 and tot_d > 0 else "-", "s": 25},
+            {"v": tot_cl, "s": 25},
+            {"v": f"{_safe_rate_pct(tot_cl, tot_d)}%" if tot_cl > 0 and tot_d > 0 else "-", "s": 25},
+        ])
+    return {
+        "name": sheet_name,
+        "title": title,
+        "subtitle": subtitle,
+        "headers": headers,
+        "right_cols": right_cols,
+        "rows": styled_rows,
+    }
+
+
+def _build_vdm_messages_xlsx_sheet(title: str, subtitle: str, rows: list[dict]) -> dict:
+    headers = list(SES_VDM_INSIGHTS_CSV_COLUMNS)
+    styled_rows = []
+    for idx, r in enumerate(rows[:25000]):
+        zebra = (idx % 2 == 1)
+        txt_s = 5 if zebra else 4
+        lde = str(r.get("last_delivery_event") or "").strip().upper()
+        lee = str(r.get("last_engagement_event") or "").strip().upper()
+        row_cells = []
+        for col in headers:
+            v = r.get(col, "")
+            st = txt_s
+            if col == "last_delivery_event":
+                if lde == "DELIVERY":
+                    st = 21
+                elif "TRANSIENT" in lde or "DELAY" in lde:
+                    st = 22
+                elif lde in ("PERMANENT_BOUNCE", "UNDETERMINED_BOUNCE", "COMPLAINT", "REJECT", "BOUNCE"):
+                    st = 23
+            elif col == "last_engagement_event" and lee:
+                st = 24
+            elif col == "delivered" and str(v).lower() == "true":
+                st = 21
+            elif col in ("bounced", "complained") and str(v).lower() == "true":
+                st = 23
+            elif col in ("opened", "clicked") and str(v).lower() == "true":
+                st = 24
+            row_cells.append({"v": v, "s": st})
+        styled_rows.append(row_cells)
+    return {
+        "name": "Message Insights (21-Col)",
+        "title": title,
+        "subtitle": subtitle,
+        "headers": headers,
+        "right_cols": set(),
+        "rows": styled_rows,
+    }
+
+
 def _dedup_ses_accounts_list(accounts: list) -> list[dict]:
     deduped: list[dict] = []
     seen: set[str] = set()
@@ -8075,6 +9048,51 @@ def _dedup_ses_accounts_list(accounts: list) -> list[dict]:
         seen.add(k)
         deduped.append({**acc, "region": reg_v})
     return deduped
+
+
+def _build_vdm_dimension_csv_rows(rows: list[dict], entity_header: str) -> str:
+    cols = [
+        entity_header,
+        "Send volume",
+        "Delivered",
+        "Delivery %",
+        "Complaints",
+        "Complaint %",
+        "Transient bounces",
+        "Transient bounce %",
+        "Permanent bounces",
+        "Permanent bounce %",
+        "Opens",
+        "Open %",
+        "Clicks",
+        "Click %",
+    ]
+    out_rows = []
+    for r in rows:
+        s_v = int(r.get("sent") or 0)
+        d_v = int(r.get("delivered") or 0)
+        c_v = int(r.get("complaints") or 0)
+        tb_v = int(r.get("transient_bounces") or 0)
+        pb_v = int(r.get("permanent_bounces") or 0)
+        o_v = int(r.get("opens") or 0)
+        cl_v = int(r.get("clicks") or 0)
+        out_rows.append({
+            entity_header: r.get("name") or r.get("account_label") or r.get("account_id") or "-",
+            "Send volume": s_v,
+            "Delivered": d_v,
+            "Delivery %": _safe_rate_pct(d_v, s_v) if s_v > 0 else "",
+            "Complaints": c_v,
+            "Complaint %": _safe_rate_pct(c_v, s_v) if s_v > 0 else "",
+            "Transient bounces": tb_v,
+            "Transient bounce %": _safe_rate_pct(tb_v, s_v) if s_v > 0 else "",
+            "Permanent bounces": pb_v,
+            "Permanent bounce %": _safe_rate_pct(pb_v, s_v) if s_v > 0 else "",
+            "Opens": o_v,
+            "Open %": _safe_rate_pct(o_v, d_v) if d_v > 0 else "",
+            "Clicks": cl_v,
+            "Click %": _safe_rate_pct(cl_v, d_v) if d_v > 0 else "",
+        })
+    return _build_csv_from_columns(out_rows, cols)
 
 
 def _build_csv_for_scope(
@@ -8102,6 +9120,104 @@ def _build_csv_for_scope(
             account_labels=acct_labels,
         )
         return _build_vdm_insights_csv(v_rows), len(v_rows)
+    if sc in ("vdm_accounts", "vdm_isp", "vdm_identities", "sending_identities", "vdm_configuration_sets", "vdm_tenants", "vdm_daily_metrics"):
+        agg = _aggregate_ses_period_metrics(
+            start_date=start_date,
+            end_date=end_date,
+            email_filter=email_filter,
+            message_id_filter=message_id_filter,
+            region_filter=region_filter,
+            acct_ids=acct_ids,
+            acct_labels=acct_labels,
+        )
+        if sc == "vdm_daily_metrics":
+            by_d = agg.get("by_date") or {}
+            d_cols = [
+                "Date (UTC)", "Sent", "Delivered", "Delivery %",
+                "Complaints", "Complaint %", "Transient bounces", "Transient bounce %",
+                "Permanent bounces", "Permanent bounce %", "Opens", "Open %", "Clicks", "Click %",
+            ]
+            d_rows = []
+            for dk in sorted(by_d.keys()):
+                b = by_d[dk] or {}
+                s_v = int(b.get("sent") or 0)
+                d_v = int(b.get("delivered") or 0)
+                c_v = int(b.get("complaints") or 0)
+                tb_v = int(b.get("transient_bounces") or 0)
+                pb_v = int(b.get("permanent_bounces") or 0)
+                o_v = int(b.get("opens") or 0)
+                cl_v = int(b.get("clicks") or 0)
+                d_rows.append({
+                    "Date (UTC)": dk,
+                    "Sent": s_v,
+                    "Delivered": d_v,
+                    "Delivery %": _safe_rate_pct(d_v, s_v) if s_v > 0 else "",
+                    "Complaints": c_v,
+                    "Complaint %": _safe_rate_pct(c_v, s_v) if s_v > 0 else "",
+                    "Transient bounces": tb_v,
+                    "Transient bounce %": _safe_rate_pct(tb_v, s_v) if s_v > 0 else "",
+                    "Permanent bounces": pb_v,
+                    "Permanent bounce %": _safe_rate_pct(pb_v, s_v) if s_v > 0 else "",
+                    "Opens": o_v,
+                    "Open %": _safe_rate_pct(o_v, d_v) if d_v > 0 else "",
+                    "Clicks": cl_v,
+                    "Click %": _safe_rate_pct(cl_v, d_v) if d_v > 0 else "",
+                })
+            return _build_csv_from_columns(d_rows, d_cols), len(d_rows)
+        if sc == "vdm_accounts":
+            acc_rows = []
+            for a in (agg.get("by_account") or []):
+                acc_rows.append({
+                    **a,
+                    "name": f"{a.get('account_label') or a.get('account_id') or '-'} ({a.get('region') or ''} • {a.get('source') or ''})",
+                })
+            if not acc_rows and (agg.get("vdm_summary_rows") or []):
+                v_by_acc: dict[tuple[str, str, str], dict] = {}
+                for vr in agg["vdm_summary_rows"]:
+                    aid_v = str(vr.get("account_id") or "")
+                    albl_v = str(vr.get("account_label") or aid_v or "AWS SES")
+                    reg_v = str(vr.get("region") or "")
+                    b = v_by_acc.setdefault((aid_v, albl_v, reg_v), {
+                        "name": f"{albl_v} ({reg_v} • sesv2_vdm)",
+                        "sent": 0, "delivered": 0, "complaints": 0,
+                        "transient_bounces": 0, "permanent_bounces": 0, "opens": 0, "clicks": 0,
+                    })
+                    b["sent"] += 1
+                    if str(vr.get("delivered") or "").lower() == "true" or str(vr.get("last_delivery_event") or "").upper() == "DELIVERY":
+                        b["delivered"] += 1
+                    if str(vr.get("complained") or "").lower() == "true" or str(vr.get("last_delivery_event") or "").upper() == "COMPLAINT":
+                        b["complaints"] += 1
+                    if "TRANSIENT" in str(vr.get("last_delivery_event") or "").upper() or "TRANSIENT" in str(vr.get("bounce_sub_type") or "").upper():
+                        b["transient_bounces"] += 1
+                    elif str(vr.get("bounced") or "").lower() == "true" or "BOUNCE" in str(vr.get("last_delivery_event") or "").upper():
+                        b["permanent_bounces"] += 1
+                    if str(vr.get("opened") or "").lower() == "true" or str(vr.get("last_engagement_event") or "").upper() == "OPEN":
+                        b["opens"] += 1
+                    if str(vr.get("clicked") or "").lower() == "true" or str(vr.get("last_engagement_event") or "").upper() == "CLICK":
+                        b["clicks"] += 1
+                acc_rows = list(v_by_acc.values())
+            if int(agg.get("sent") or 0) > 0:
+                acc_rows.insert(0, {
+                    "name": f"ALL SELECTED ACCOUNTS TOTAL ({start_date} -> {end_date} UTC)",
+                    "sent": agg.get("sent") or 0,
+                    "delivered": agg.get("delivered") or 0,
+                    "complaints": agg.get("complaints") or 0,
+                    "transient_bounces": agg.get("transient_bounces") or 0,
+                    "permanent_bounces": agg.get("permanent_bounces") or 0,
+                    "opens": agg.get("opens") or 0,
+                    "clicks": agg.get("clicks") or 0,
+                })
+            return _build_vdm_dimension_csv_rows(acc_rows, "Account (Region • Source)"), len(acc_rows)
+        dim_type_map = {
+            "vdm_isp": ("ISP", "ISP"),
+            "vdm_identities": ("EMAIL_IDENTITY", "Sending identity"),
+            "sending_identities": ("EMAIL_IDENTITY", "Sending identity"),
+            "vdm_configuration_sets": ("CONFIGURATION_SET", "Configuration set"),
+            "vdm_tenants": ("TENANT_NAME", "Tenant"),
+        }
+        dt_key, hdr_name = dim_type_map[sc]
+        d_list = _build_dim_breakdown_rows(dt_key, start_date, end_date, region_filter, acct_ids, acct_labels, agg.get("vdm_summary_rows") or [])
+        return _build_vdm_dimension_csv_rows(d_list, hdr_name), len(d_list)
     if sc == "send_stats":
         m_rows = _query_ses_aws_metrics(
             start_date=start_date,
@@ -8184,70 +9300,424 @@ def _build_csv_for_scope(
     return _build_exact_ses_csv(rows), len(rows)
 
 
+async def _prepare_ses_download_context(data: dict) -> dict:
+    start_date = (data.get("start_date") or data.get("from_date") or datetime.now().strftime("%Y-%m-%d")).strip()[:10]
+    end_date = (data.get("end_date") or data.get("to_date") or start_date).strip()[:10]
+    if end_date < start_date:
+        start_date, end_date = end_date, start_date
+    categories = data.get("categories") if isinstance(data.get("categories"), list) else SES_ALL_CATEGORIES
+    email_filter = (data.get("email") or "").strip()
+    message_id_filter = (data.get("message_id") or "").strip()
+    region_filter = (data.get("region") or "all").strip()
+    report_scope = (data.get("report_scope") or "events").strip().lower()
+    tz_offset_minutes = _clamp_tz_offset_minutes(data.get("tz_offset_minutes", 0))
+    accounts = _dedup_ses_accounts_list(data.get("accounts") if isinstance(data.get("accounts"), list) else [])
+    snapshot = data.get("snapshot") if isinstance(data.get("snapshot"), dict) else None
+    force_live = bool(data.get("force_live", False))
+
+    raw_csv_override = ""
+    raw_row_count = 0
+    synced_results: list[dict] = []
+    valid_accs = [a for a in accounts if a.get("access_key") and a.get("secret_key")]
+    today_utc_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    # Fast zero-AWS path if caller passed matching dashboard snapshot for non-raw-CSV scopes
+    if snapshot and report_scope in ("all_workbook", "vdm_accounts", "vdm_isp", "vdm_identities", "sending_identities", "vdm_configuration_sets", "vdm_tenants", "vdm_daily_metrics"):
+        sp = snapshot.get("period") or {}
+        if sp.get("start_date") == start_date and sp.get("end_date") == end_date and isinstance(snapshot.get("dimensions"), dict):
+            acct_ids_s, acct_lbls_s = _collect_account_filters(accounts)
+            date_tag = _format_ses_report_date_token()
+            first_acc = accounts[0] if accounts else {}
+            dl_label = (first_acc.get("label") or "").strip()
+            dl_orig = _resolve_ses_original_account_name(first_acc) if first_acc else ""
+            return {
+                "start_date": start_date,
+                "end_date": end_date,
+                "categories": categories,
+                "email_filter": email_filter,
+                "message_id_filter": message_id_filter,
+                "region_filter": region_filter,
+                "report_scope": report_scope,
+                "tz_offset_minutes": tz_offset_minutes,
+                "accounts": accounts,
+                "acct_ids": acct_ids_s,
+                "acct_labels": acct_lbls_s,
+                "synced_results": [],
+                "raw_csv_override": "",
+                "raw_row_count": 0,
+                "date_tag": date_tag,
+                "dl_label": dl_label,
+                "dl_orig": dl_orig,
+                "snapshot": snapshot,
+            }
+
+    if report_scope == "vdm_insights" and valid_accs:
+        acct_ids_vi, acct_lbls_vi = await asyncio.to_thread(_collect_account_filters, accounts)
+        cached_msgs = [] if force_live else await asyncio.to_thread(
+            _query_vdm_insights,
+            start_date, end_date, categories, email_filter, message_id_filter,
+            region_filter, "", acct_ids_vi, acct_lbls_vi, 10000,
+        )
+        # Skip slow live CreateExportJob for closed historical UTC dates when DB already has synced rows
+        if cached_msgs and end_date < today_utc_str and (data.get("prefer_cached", False) or len(cached_msgs) >= 1):
+            pass
+        else:
+            sd_d = datetime.strptime(start_date, "%Y-%m-%d").date()
+            ed_d = datetime.strptime(end_date, "%Y-%m-%d").date()
+            utc_s = datetime(sd_d.year, sd_d.month, sd_d.day, 0, 0, 0, tzinfo=timezone.utc)
+            utc_e = datetime(ed_d.year, ed_d.month, ed_d.day, 23, 59, 59, tzinfo=timezone.utc)
+
+            def _pull_direct_vdm(acc_item: dict):
+                ak = (acc_item.get("access_key") or "").strip()
+                sk = (acc_item.get("secret_key") or "").strip()
+                reg = _normalize_aws_region(acc_item.get("region") or "us-east-1")
+                lbl = (acc_item.get("label") or "SES Account").strip()
+                aid = (acc_item.get("ses_original_account") or "").strip()
+                try:
+                    aid = _resolve_sts_account_id_cached(ak, sk, reg) or aid
+                except Exception:
+                    pass
+                ses_v2 = boto3.client("sesv2", region_name=reg, aws_access_key_id=ak, aws_secret_access_key=sk, config=_make_boto_v2_config())
+                rows_l, raw_txt, warns_l = _fetch_sesv2_message_insights_export(
+                    ses_v2, reg, lbl, aid or lbl, utc_s, utc_e, max_wait_secs=30, return_raw_csv=True,
+                )
+                return {"account_id": aid or lbl, "label": lbl, "rows": rows_l, "raw_csv": raw_txt, "warnings": warns_l}
+
+            def _run_all_direct():
+                with ThreadPoolExecutor(max_workers=min(4, len(valid_accs))) as pool:
+                    return list(pool.map(_pull_direct_vdm, valid_accs))
+
+            direct_res = await asyncio.to_thread(_run_all_direct)
+            for dr in direct_res:
+                synced_results.append({"account_id": dr["account_id"], "label": dr["label"], "account_alias": dr["label"]})
+            all_cats = (not categories) or len({_normalize_ses_category(c) for c in categories}) >= len(SES_ALL_CATEGORIES)
+            if len(direct_res) == 1 and direct_res[0].get("raw_csv") and direct_res[0].get("rows") and all_cats and not email_filter and not message_id_filter:
+                raw_csv_override = direct_res[0]["raw_csv"]
+                raw_row_count = len(direct_res[0]["rows"])
+    elif report_scope in ("all_workbook", "vdm_accounts", "vdm_isp", "vdm_identities", "sending_identities", "vdm_configuration_sets", "vdm_tenants", "vdm_daily_metrics"):
+        acct_ids_chk, acct_lbls_chk = await asyncio.to_thread(_collect_account_filters, accounts)
+        existing_agg = await asyncio.to_thread(
+            _aggregate_ses_period_metrics,
+            start_date, end_date, email_filter, message_id_filter,
+            region_filter, acct_ids_chk, acct_lbls_chk, tz_offset_minutes,
+        )
+        need_live_sync = False
+        req_dim_scope = "none"
+        if report_scope == "all_workbook":
+            has_acc = bool((existing_agg or {}).get("by_account"))
+            has_ids = bool(_query_ses_vdm_dimensions("EMAIL_IDENTITY", start_date, end_date, region_filter, acct_ids_chk, acct_lbls_chk))
+            need_live_sync = not (has_acc and has_ids)
+            req_dim_scope = "all"
+        elif report_scope in ("vdm_accounts", "vdm_daily_metrics"):
+            need_live_sync = not bool((existing_agg or {}).get("by_account"))
+        elif report_scope in ("vdm_isp", "vdm_identities", "sending_identities", "vdm_configuration_sets", "vdm_tenants"):
+            dim_map = {
+                "vdm_isp": ("ISP", "isp"),
+                "vdm_identities": ("EMAIL_IDENTITY", "identities"),
+                "sending_identities": ("EMAIL_IDENTITY", "identities"),
+                "vdm_configuration_sets": ("CONFIGURATION_SET", "configuration_sets"),
+                "vdm_tenants": ("TENANT_NAME", "tenants"),
+            }
+            dt_chk, req_dim_scope = dim_map[report_scope]
+            has_dim_data = bool(_query_ses_vdm_dimensions(dt_chk, start_date, end_date, region_filter, acct_ids_chk, acct_lbls_chk))
+            need_live_sync = not has_dim_data
+        if need_live_sync and valid_accs:
+            for acc in valid_accs:
+                sync_d = await asyncio.to_thread(
+                    _fetch_aws_ses_account_features,
+                    acc, start_date, end_date, False, False, False, False,
+                    tz_offset_minutes=tz_offset_minutes,
+                    include_dimensions=(req_dim_scope != "none"),
+                    dim_scope=req_dim_scope,
+                )
+                synced_results.append(sync_d)
+    else:
+        for acc in valid_accs:
+            need_vdm = report_scope in ("vdm_insights", "all_bundle", "events")
+            need_supp = report_scope in ("suppression", "all_bundle", "events")
+            need_ident = report_scope in ("identities", "all_bundle")
+            sync_d = await asyncio.to_thread(
+                _fetch_aws_ses_account_features,
+                acc, start_date, end_date, bool(acc.get("s3_bucket")),
+                need_vdm, need_supp, need_ident,
+                tz_offset_minutes=tz_offset_minutes, include_dimensions=False,
+            )
+            synced_results.append(sync_d)
+
+    acct_ids, acct_labels = await asyncio.to_thread(_collect_account_filters, accounts)
+    for sr in synced_results:
+        sid = str(sr.get("account_id") or "").strip()
+        slbl = str(sr.get("label") or "").strip()
+        if sid and sid not in acct_ids:
+            acct_ids.append(sid)
+        if slbl and slbl not in acct_labels:
+            acct_labels.append(slbl)
+
+    date_tag = _format_ses_report_date_token()
+    first_acc = accounts[0] if accounts else {}
+    if first_acc and not first_acc.get("ses_original_account") and synced_results:
+        alias_v = synced_results[0].get("account_alias") or synced_results[0].get("account_id") or ""
+        if alias_v:
+            first_acc = {**first_acc, "ses_original_account": alias_v}
+    dl_label = (first_acc.get("label") or "").strip()
+    dl_orig = _resolve_ses_original_account_name(first_acc) if first_acc else ""
+
+    return {
+        "start_date": start_date,
+        "end_date": end_date,
+        "categories": categories,
+        "email_filter": email_filter,
+        "message_id_filter": message_id_filter,
+        "region_filter": region_filter,
+        "report_scope": report_scope,
+        "tz_offset_minutes": tz_offset_minutes,
+        "accounts": accounts,
+        "acct_ids": acct_ids,
+        "acct_labels": acct_labels,
+        "synced_results": synced_results,
+        "raw_csv_override": raw_csv_override,
+        "raw_row_count": raw_row_count,
+        "date_tag": date_tag,
+        "dl_label": dl_label,
+        "dl_orig": dl_orig,
+    }
+
+
+def _build_ses_vdm_xlsx_workbook(ctx: dict) -> Tuple[bytes, int, str]:
+    start_date = ctx["start_date"]
+    end_date = ctx["end_date"]
+    region_filter = ctx["region_filter"]
+    report_scope = ctx["report_scope"]
+    acct_ids = ctx["acct_ids"]
+    acct_labels = ctx["acct_labels"]
+    snapshot = ctx.get("snapshot") if isinstance(ctx.get("snapshot"), dict) else None
+    acct_title = f"{ctx['dl_label']} ({ctx['dl_orig']})" if ctx["dl_label"] else "All Selected AWS SES Accounts"
+    subtitle = f"Account: {acct_title}  •  Region: {region_filter}  •  Date Range: {start_date} → {end_date} (UTC)"
+
+    agg = None
+    if not snapshot:
+        agg = _aggregate_ses_period_metrics(
+            start_date=start_date,
+            end_date=end_date,
+            email_filter=ctx["email_filter"],
+            message_id_filter=ctx["message_id_filter"],
+            region_filter=region_filter,
+            acct_ids=acct_ids,
+            acct_labels=acct_labels,
+            tz_offset_minutes=ctx["tz_offset_minutes"],
+        )
+
+    def _build_accounts_sheet():
+        if snapshot:
+            snap_sum = snapshot.get("summary") or {}
+            s_cnt = int(snap_sum.get("sent") or 0)
+            d_cnt = int(snap_sum.get("delivered") or 0)
+            c_cnt = int(snap_sum.get("complaints") or 0)
+            tb_cnt = int(snap_sum.get("transient_bounces") or 0)
+            pb_cnt = int(snap_sum.get("permanent_bounces") or 0)
+            o_cnt = int(snap_sum.get("opens") or 0)
+            cl_cnt = int(snap_sum.get("clicks") or 0)
+            acc_rows = []
+            for a in ((snapshot.get("dimensions") or {}).get("accounts") or []):
+                acc_rows.append({
+                    **a,
+                    "name": f"{a.get('account_label') or a.get('account_id') or '-'} ({a.get('region') or ''} • {a.get('source') or ''})",
+                })
+        else:
+            s_cnt = int(agg.get("sent") or 0)
+            d_cnt = int(agg.get("delivered") or 0)
+            c_cnt = int(agg.get("complaints") or 0)
+            tb_cnt = int(agg.get("transient_bounces") or 0)
+            pb_cnt = int(agg.get("permanent_bounces") or 0)
+            o_cnt = int(agg.get("opens") or 0)
+            cl_cnt = int(agg.get("clicks") or 0)
+            acc_rows = []
+            for a in (agg.get("by_account") or []):
+                acc_rows.append({
+                    **a,
+                    "name": f"{a.get('account_label') or a.get('account_id') or '-'} ({a.get('region') or ''} • {a.get('source') or ''})",
+                })
+        if not acc_rows and s_cnt > 0:
+            acc_rows.append({
+                "name": acct_title,
+                "sent": s_cnt, "delivered": d_cnt, "complaints": c_cnt,
+                "transient_bounces": tb_cnt, "permanent_bounces": pb_cnt, "opens": o_cnt, "clicks": cl_cnt,
+            })
+        sh = _format_vdm_breakdown_xlsx_sheet(
+            "Accounts Overview",
+            "AWS SES Virtual Deliverability Manager — Accounts Overview",
+            subtitle,
+            "Metric / Account (Region • Source)",
+            acc_rows,
+        )
+        stat_rows = [
+            [{"v": "📊 Sent", "s": 26}, {"v": s_cnt, "s": 25}, {"v": s_cnt, "s": 9 if d_cnt else 6}, {"v": "-", "s": 8}, *([{"v": "", "s": 5}] * 10)],
+            [{"v": "✅ Delivered", "s": 26}, {"v": s_cnt, "s": 6}, {"v": d_cnt, "s": 9}, {"v": f"{_safe_rate_pct(d_cnt, s_cnt)}%" if s_cnt else "-", "s": 10}, *([{"v": "", "s": 4}] * 10)],
+            [{"v": "🚨 Complaints", "s": 26}, {"v": s_cnt, "s": 7}, {"v": 0, "s": 7}, {"v": "", "s": 8}, {"v": c_cnt, "s": 11 if c_cnt else 7}, {"v": f"{_safe_rate_pct(c_cnt, s_cnt)}%" if s_cnt else "-", "s": 12 if c_cnt else 8}, *([{"v": "", "s": 5}] * 8)],
+            [{"v": "⏳ Transient bounces", "s": 26}, {"v": s_cnt, "s": 6}, *([{"v": "", "s": 4}] * 4), {"v": tb_cnt, "s": 13 if tb_cnt else 6}, {"v": f"{_safe_rate_pct(tb_cnt, s_cnt)}%" if s_cnt else "-", "s": 14 if tb_cnt else 8}, *([{"v": "", "s": 4}] * 6)],
+            [{"v": "⛔ Permanent bounces", "s": 26}, {"v": s_cnt, "s": 7}, *([{"v": "", "s": 5}] * 6), {"v": pb_cnt, "s": 15 if pb_cnt else 7}, {"v": f"{_safe_rate_pct(pb_cnt, s_cnt)}%" if s_cnt else "-", "s": 16 if pb_cnt else 8}, *([{"v": "", "s": 5}] * 4)],
+            [{"v": "👁️ Opens", "s": 26}, {"v": d_cnt, "s": 6}, *([{"v": "", "s": 4}] * 8), {"v": o_cnt, "s": 17 if o_cnt else 6}, {"v": f"{_safe_rate_pct(o_cnt, d_cnt)}%" if o_cnt and d_cnt else "-", "s": 18 if o_cnt else 8}, *([{"v": "", "s": 4}] * 2)],
+            [{"v": "🖱️ Clicks", "s": 26}, {"v": d_cnt, "s": 7}, *([{"v": "", "s": 5}] * 10), {"v": cl_cnt, "s": 19 if cl_cnt else 7}, {"v": f"{_safe_rate_pct(cl_cnt, d_cnt)}%" if cl_cnt and d_cnt else "-", "s": 20 if cl_cnt else 8}],
+        ]
+        sh["rows"] = stat_rows + sh["rows"]
+        return sh, len(sh["rows"])
+
+    def _build_dim_sheet(dt_key: str, sname: str, hdr: str):
+        if snapshot:
+            snap_key = {
+                "ISP": "isp",
+                "EMAIL_IDENTITY": "identities",
+                "CONFIGURATION_SET": "configuration_sets",
+                "TENANT_NAME": "tenants",
+            }[dt_key]
+            rows = list((snapshot.get("dimensions") or {}).get(snap_key) or [])
+        else:
+            rows = _build_dim_breakdown_rows(dt_key, start_date, end_date, region_filter, acct_ids, acct_labels, agg.get("vdm_summary_rows") or [])
+        sh = _format_vdm_breakdown_xlsx_sheet(
+            sname,
+            f"AWS SES Virtual Deliverability Manager — {sname}",
+            subtitle,
+            hdr,
+            rows,
+        )
+        return sh, len(rows)
+
+    def _build_daily_sheet():
+        if snapshot:
+            d_rows = [{"name": t.get("date") or t.get("label") or "", **t} for t in (snapshot.get("timeseries") or [])]
+        else:
+            by_d = agg.get("by_date") or {}
+            d_rows = [{"name": dk, **(by_d[dk] or {})} for dk in sorted(by_d.keys())]
+        sh = _format_vdm_breakdown_xlsx_sheet(
+            "Daily Metrics (UTC)",
+            "AWS SES VDM — Daily Volume & Rate Metrics (UTC)",
+            subtitle,
+            "Date (UTC)",
+            d_rows,
+        )
+        return sh, len(d_rows)
+
+    def _build_msgs_sheet(max_rows: int = 10000):
+        v_rows = _query_vdm_insights(
+            start_date=start_date,
+            end_date=end_date,
+            categories=ctx["categories"],
+            email_filter=ctx["email_filter"],
+            message_id_filter=ctx["message_id_filter"],
+            region_filter=region_filter,
+            account_ids=acct_ids,
+            account_labels=acct_labels,
+            limit=max_rows,
+        )
+        sh = _build_vdm_messages_xlsx_sheet(
+            "AWS SES VDM — 21-Column Message Insights",
+            subtitle,
+            v_rows,
+        )
+        return sh, len(v_rows)
+
+    sheets = []
+    total_cnt = 0
+    if report_scope == "all_workbook":
+        for fn in (
+            _build_accounts_sheet,
+            lambda: _build_dim_sheet("ISP", "ISP Breakdown", "ISP"),
+            lambda: _build_dim_sheet("EMAIL_IDENTITY", "Sending Identities", "Sending identity"),
+            lambda: _build_dim_sheet("CONFIGURATION_SET", "Configuration Sets", "Configuration set"),
+            lambda: _build_dim_sheet("TENANT_NAME", "Tenants", "Tenant"),
+            _build_daily_sheet,
+            lambda: _build_msgs_sheet(1000),
+        ):
+            sh_obj, cnt = fn()
+            if sh_obj.get("name") in ("Tenants", "Message Insights (21-Col)") and cnt == 0:
+                continue
+            sheets.append(sh_obj)
+            total_cnt += cnt
+        fname = f"AWS_SES_VDM_Report_{start_date}_to_{end_date}.xlsx"
+    elif report_scope == "vdm_accounts":
+        sh_obj, total_cnt = _build_accounts_sheet()
+        sheets.append(sh_obj)
+        fname = f"aws_ses_vdm_accounts_{start_date}_to_{end_date}.xlsx"
+    elif report_scope == "vdm_daily_metrics":
+        sh_obj, total_cnt = _build_daily_sheet()
+        sheets.append(sh_obj)
+        fname = f"aws_ses_vdm_daily_metrics_{start_date}_to_{end_date}.xlsx"
+    elif report_scope in ("vdm_isp", "vdm_identities", "sending_identities", "vdm_configuration_sets", "vdm_tenants"):
+        cfg_map = {
+            "vdm_isp": ("ISP", "ISP Breakdown", "ISP"),
+            "vdm_identities": ("EMAIL_IDENTITY", "Sending Identities", "Sending identity"),
+            "sending_identities": ("EMAIL_IDENTITY", "Sending Identities", "Sending identity"),
+            "vdm_configuration_sets": ("CONFIGURATION_SET", "Configuration Sets", "Configuration set"),
+            "vdm_tenants": ("TENANT_NAME", "Tenants", "Tenant"),
+        }
+        dt_k, s_lbl, hdr_n = cfg_map[report_scope]
+        sh_obj, total_cnt = _build_dim_sheet(dt_k, s_lbl, hdr_n)
+        sheets.append(sh_obj)
+        fname = f"aws_ses_vdm_{report_scope.replace('vdm_', '')}_{start_date}_to_{end_date}.xlsx"
+    else:
+        sh_obj, total_cnt = _build_msgs_sheet()
+        sheets.append(sh_obj)
+        fname = _build_ses_report_filename(ctx["dl_label"], ctx["dl_orig"], ctx["date_tag"], "xlsx") if ctx["dl_label"] else f"AWS_SES_Messages_{start_date}_to_{end_date}.xlsx"
+
+    return _build_styled_xlsx(sheets), total_cnt, fname
+
+
+@app.post("/api/ses-reports/download-xlsx")
+async def ses_reports_download_xlsx(request: Request):
+    try:
+        data = await request.json()
+        ctx = await _prepare_ses_download_context(data)
+        xlsx_bytes, rec_count, filename = await asyncio.to_thread(_build_ses_vdm_xlsx_workbook, ctx)
+        _record_ses_download_history(
+            report_date=ctx["date_tag"],
+            filename=filename,
+            categories=ctx["categories"],
+            record_count=rec_count,
+            status="Completed",
+        )
+        return StreamingResponse(
+            io.BytesIO(xlsx_bytes),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+
 @app.post("/api/ses-reports/download-csv")
 async def ses_reports_download_csv(request: Request):
     try:
         data = await request.json()
-        start_date = (data.get("start_date") or data.get("from_date") or datetime.now().strftime("%Y-%m-%d")).strip()[:10]
-        end_date = (data.get("end_date") or data.get("to_date") or start_date).strip()[:10]
-        categories = data.get("categories") if isinstance(data.get("categories"), list) else SES_ALL_CATEGORIES
-        email_filter = (data.get("email") or "").strip()
-        message_id_filter = (data.get("message_id") or "").strip()
-        region_filter = (data.get("region") or "all").strip()
-        report_scope = (data.get("report_scope") or "events").strip().lower()
-        accounts = _dedup_ses_accounts_list(data.get("accounts") if isinstance(data.get("accounts"), list) else [])
+        ctx = await _prepare_ses_download_context(data)
+        report_scope = ctx["report_scope"]
+        start_date = ctx["start_date"]
+        end_date = ctx["end_date"]
+        categories = ctx["categories"]
+        date_tag = ctx["date_tag"]
+        dl_label = ctx["dl_label"]
+        dl_orig = ctx["dl_orig"]
 
-        synced_results: list[dict] = []
-        for acc in accounts:
-            if acc.get("access_key") and acc.get("secret_key"):
-                need_vdm = report_scope in ("vdm_insights", "all_bundle", "events")
-                need_supp = report_scope in ("suppression", "all_bundle", "events")
-                need_ident = report_scope in ("identities", "all_bundle")
-                sync_d = await asyncio.to_thread(
-                    _fetch_aws_ses_account_features,
-                    acc,
-                    start_date,
-                    end_date,
-                    bool(acc.get("s3_bucket")),
-                    need_vdm,
-                    need_supp,
-                    need_ident,
-                )
-                synced_results.append(sync_d)
-
-        acct_ids, acct_labels = await asyncio.to_thread(_collect_account_filters, accounts)
-        for sr in synced_results:
-            sid = str(sr.get("account_id") or "").strip()
-            slbl = str(sr.get("label") or "").strip()
-            if sid and sid not in acct_ids:
-                acct_ids.append(sid)
-            if slbl and slbl not in acct_labels:
-                acct_labels.append(slbl)
-
-        date_tag = _format_ses_report_date_token()
-        first_acc = accounts[0] if accounts else {}
-        if first_acc and not first_acc.get("ses_original_account") and synced_results:
-            alias_v = synced_results[0].get("account_alias") or synced_results[0].get("account_id") or ""
-            if alias_v:
-                first_acc = {**first_acc, "ses_original_account": alias_v}
-        dl_label = (first_acc.get("label") or "").strip()
-        dl_orig = _resolve_ses_original_account_name(first_acc) if first_acc else ""
-
-        csv_text, rec_count = _build_csv_for_scope(
-            scope=report_scope,
-            start_date=start_date,
-            end_date=end_date,
-            categories=categories,
-            email_filter=email_filter,
-            message_id_filter=message_id_filter,
-            region_filter=region_filter,
-            acct_ids=acct_ids,
-            acct_labels=acct_labels,
-            synced_results=synced_results,
-        )
+        if ctx["raw_csv_override"]:
+            csv_text, rec_count = ctx["raw_csv_override"], ctx["raw_row_count"]
+        else:
+            csv_text, rec_count = _build_csv_for_scope(
+                scope=report_scope,
+                start_date=start_date,
+                end_date=end_date,
+                categories=categories,
+                email_filter=ctx["email_filter"],
+                message_id_filter=ctx["message_id_filter"],
+                region_filter=ctx["region_filter"],
+                acct_ids=ctx["acct_ids"],
+                acct_labels=ctx["acct_labels"],
+                synced_results=ctx["synced_results"],
+            )
 
         if report_scope in ("vdm_insights", "all_bundle"):
             filename = _build_ses_report_filename(dl_label, dl_orig, date_tag, "csv") if dl_label else f"SES_Report_{date_tag}.csv"
+        elif report_scope in ("vdm_accounts", "vdm_isp", "vdm_identities", "sending_identities", "vdm_configuration_sets", "vdm_tenants", "vdm_daily_metrics"):
+            scope_slug = report_scope.replace("vdm_", "")
+            filename = f"aws_ses_vdm_{scope_slug}_{start_date}_to_{end_date}.csv"
         elif report_scope == "send_stats":
             filename = f"aws_ses_send_statistics_{date_tag}.csv"
         elif report_scope == "suppression":
