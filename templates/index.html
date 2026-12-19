@@ -914,18 +914,18 @@
         </div>
 
         <div id="dnsSpecifiedBuilder" class="hidden bg-slate-950/80 border border-rose-500/35 rounded-xl p-4 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div>
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="flex-1 min-w-[260px]">
               <div id="dnsSpecifiedTitle" class="text-xs font-bold text-rose-400">🗑️ Specify Exact DNS Records to Delete per Domain</div>
-              <p id="dnsSpecifiedDesc" class="text-[11px] text-slate-400">Only records matching <strong>Type + Host</strong> (+ optional Content) are deleted; unrelated records stay untouched. Content: <strong>blank = every record of that type/host</strong>, exact text = only that record, ending with <code class="font-mono">*</code> = starts-with (e.g. <code class="font-mono">v=spf1*</code>). Supports <code class="font-mono">{domain}</code>.</p>
+              <p id="dnsSpecifiedDesc" class="text-[11px] text-slate-400 mt-0.5">Only records matching <strong>Type + Host</strong> (+ optional Content) are deleted; unrelated records stay untouched. Content: <strong>blank = every record of that type/host</strong>, exact text = only that record, ending with <code class="font-mono">*</code> = starts-with (e.g. <code class="font-mono">v=spf1*</code>). Supports <code class="font-mono">{domain}</code>.</p>
             </div>
             <div class="flex items-center gap-2 shrink-0">
               <label id="btnUploadSpecCsvWrap" class="hidden cursor-pointer px-3 py-1.5 rounded-lg bg-sky-500/20 border border-sky-500/40 text-xs font-bold text-sky-300 hover:bg-sky-500/30 transition whitespace-nowrap">
                 📤 Upload CSV
                 <input type="file" id="dnsSpecRuleCsvInput" accept=".csv,.txt" onchange="uploadDnsDeleteCsvFile(this, true)" class="hidden" />
               </label>
-              <button type="button" onclick="clearSpecifiedDnsRows()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-300 transition">🧹 Clear</button>
-              <button type="button" onclick="addSpecifiedDnsRow()" class="px-3 py-1.5 rounded-lg bg-rose-500/20 border border-rose-500/40 text-xs font-bold text-rose-300 hover:bg-rose-500/30 transition">+ Add Record</button>
+              <button type="button" onclick="clearSpecifiedDnsRows()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-300 transition whitespace-nowrap">🧹 Clear</button>
+              <button type="button" onclick="addSpecifiedDnsRow()" class="px-3 py-1.5 rounded-lg bg-rose-500/20 border border-rose-500/40 text-xs font-bold text-rose-300 hover:bg-rose-500/30 transition whitespace-nowrap">+ Add Record</button>
             </div>
           </div>
           <div id="dnsSpecifiedRows" class="space-y-2"></div>
@@ -947,8 +947,8 @@
         </div>
 
         <div id="dnsDeleteCsvPanel" class="hidden bg-slate-950/80 border border-rose-500/35 rounded-xl p-4 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div>
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="flex-1 min-w-[260px]">
               <div class="text-xs font-bold text-rose-400">🗑️ Delete Specified DNS Records via CSV Upload</div>
               <p class="text-[11px] text-slate-400 mt-0.5">Upload a CSV with <code class="font-mono">domain,type,name,content</code> (or an exported <strong>Scan CSV</strong>) to delete specific records per domain, or <code class="font-mono">type,name,content</code> to delete across Target Domains. Leave <code class="font-mono">content</code> blank to delete all records of that type/host, or end with <code class="font-mono">*</code> for prefix match (e.g. <code class="font-mono">v=spf1*</code>).</p>
             </div>
@@ -985,6 +985,7 @@
               <label for="dnsDomainsInput" class="text-xs font-bold uppercase tracking-wider text-slate-300 truncate">Target Domains (One per line — Unlimited)</label>
               <span id="dnsDomainsCount" data-domain-count="true" style="background:#ffedd5;border:1px solid #fdba74;color:#9a3412;" class="font-mono text-[11px] font-bold px-2.5 py-0.5 rounded-full shrink-0">0 domains</span>
             </div>
+            <span id="dnsCsvDryRunNote" class="hidden text-xs text-slate-400">Target domains will be read directly from the uploaded CSV file.</span>
             <div class="flex items-center gap-3 shrink-0 ml-auto">
               <label class="flex items-center gap-1.5 text-xs text-amber-300 font-semibold cursor-pointer">
                 <input type="checkbox" name="dry_run" value="true" class="rounded" /> Dry-Run (Preview Only)
@@ -1501,7 +1502,7 @@
           <span class="font-mono text-[11px] px-3 py-1 rounded-full bg-sky-500/10 border border-sky-500/30 text-sky-400 shrink-0">36 AWS Regions • Unlimited Domains</span>
         </div>
 
-        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 items-end">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
           <div class="space-y-1.5 min-w-0">
             <label for="s3ActionSelect" class="block h-4 leading-4 text-[11px] font-bold uppercase tracking-wider text-slate-400 truncate">S3 Operation</label>
             <select id="s3ActionSelect" name="s3_action" class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-3 text-xs font-semibold">
@@ -1585,7 +1586,7 @@
 
           <div class="space-y-1.5 min-w-0">
             <label for="s3ReferenceUrlInput" class="block h-4 leading-4 text-[11px] font-bold uppercase tracking-wider text-slate-400 truncate">Reference Website URL (Optional)</label>
-            <input id="s3ReferenceUrlInput" type="text" name="reference_url" placeholder="https://example-reference.com" class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-3 text-xs font-mono" />
+            <input id="s3ReferenceUrlInput" type="text" name="reference_url" placeholder="https://example-reference.com" title="Optional: paste a live website URL (e.g. https://heylending.com/) to inspire industry, colors, navigation, and copy" class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-3 text-xs font-mono" />
           </div>
         </div>
 
@@ -1678,7 +1679,7 @@
                 <datalist id="s3AiModelList"></datalist>
               </label>
             </div>
-            <input type="password" id="s3GeminiApiKeyInput" name="gemini_api_key" oninput="onS3GeminiKeyChange()" placeholder="Gemini API Key (optional if GEMINI_API_KEY is set on server)" class="w-full h-9 bg-slate-950 border border-slate-700 rounded-xl px-3 text-xs font-mono" />
+            <input type="password" id="s3GeminiApiKeyInput" name="gemini_api_key" oninput="onS3GeminiKeyChange(); toggleS3PhotosRow()" placeholder="Gemini API Key (optional if GEMINI_API_KEY is set on server)" class="w-full h-9 bg-slate-950 border border-slate-700 rounded-xl px-3 text-xs font-mono" />
             <div id="s3AiKeyHelp" class="text-[11px] text-slate-500"></div>
             <div id="s3GeminiStatusDetail" class="text-[11px] text-slate-400">Toggle on and click Test Connection to verify Gemini reachability.</div>
           </div>
@@ -1754,7 +1755,7 @@
             </label>
 
             <label class="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" id="s3IncludeFaqCheckbox" name="include_faq" value="true" class="s3-opt-module rounded" />
+              <input type="checkbox" id="s3IncludeFaqCheckbox" name="include_faq" value="true" onchange="syncS3FaqMenuButton()" class="s3-opt-module rounded" />
               FAQ Accordion Section
             </label>
 
@@ -1764,8 +1765,8 @@
             </label>
 
             <label class="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" id="s3IncludePhotosCheckbox" name="include_photos" value="true" class="s3-opt-module rounded" />
-              Include Photos (Off by Default)
+              <input type="checkbox" id="s3IncludePhotosCheckbox" name="include_photos" value="true" onchange="toggleS3PhotosRow()" class="s3-opt-module rounded" />
+              Include Real Photos Matching the Vertical
             </label>
 
             <label class="flex items-center gap-2 cursor-pointer">
@@ -1789,6 +1790,43 @@
             </label>
           </div>
           <p class="text-[11px] text-slate-400">AI-made pages are checked after generation: any module ticked here that the AI left out is added automatically before preview and deploy (shown as “+ added: …”).</p>
+
+          <div id="s3MenuButtonsPanel" class="pt-2.5 border-t border-slate-800 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="block text-[11px] font-bold uppercase tracking-wider text-sky-400">Website Menu Buttons</span>
+              <span class="flex gap-1.5">
+                <button type="button" onclick="setS3MenuButtons('all')" class="px-2 py-0.5 rounded-lg border border-slate-700 text-[11px] text-slate-300 hover:bg-slate-800">Select all</button>
+                <button type="button" onclick="setS3MenuButtons('reset')" class="px-2 py-0.5 rounded-lg border border-slate-700 text-[11px] text-slate-300 hover:bg-slate-800">Reset</button>
+              </span>
+            </div>
+            <div id="s3MenuButtonsList" class="grid grid-cols-1 sm:grid-cols-2 gap-1.5"></div>
+            <span class="block text-[11px] text-slate-400">Tick the buttons each website's menu should have. An unticked button's section is left off the page too. Leave a name empty to let every site pick its own wording (e.g. “About” becomes “Our Story” on one site and “Who We Are” on another), or type a name to use it on every site. Gallery appears only when the site has photos; if Contact is unticked, the buttons email you instead.</span>
+          </div>
+
+          <div id="s3PhotosRow" class="hidden pt-2.5 border-t border-slate-800 space-y-2">
+            <label for="s3PhotoSourceSelect" class="block text-[11px] font-bold uppercase tracking-wider text-sky-400">Photo Source</label>
+            <select id="s3PhotoSourceSelect" onchange="localStorage.setItem('occ_photo_source', this.value); toggleS3PhotosRow()" class="w-full h-9 bg-slate-950 border border-slate-700 rounded-xl px-3 text-xs">
+              <option value="ai_pool">AI-generated photos: one set per vertical, each site gets its own mix (recommended)</option>
+              <option value="ai_unique">AI-generated photos: fresh photos for every domain (slow, costs more)</option>
+              <option value="stock">Free stock photo library (no AI needed)</option>
+            </select>
+            <div id="s3AiPhotoOpts" class="space-y-1.5">
+              <div class="grid grid-cols-2 gap-2">
+                <label class="text-[11px] text-slate-400">Photos per vertical
+                  <input type="number" id="s3PhotoPoolSizeInput" min="5" max="40" value="10" oninput="localStorage.setItem('occ_photo_pool_size', this.value)" class="w-full h-8 mt-0.5 bg-slate-950 border border-slate-700 rounded-lg px-2 text-xs" />
+                </label>
+                <label class="text-[11px] text-slate-400">Image model (optional)
+                  <input type="text" id="s3AiImageModelInput" placeholder="auto" oninput="localStorage.setItem('occ_ai_image_model', this.value.trim())" class="w-full h-8 mt-0.5 bg-slate-950 border border-slate-700 rounded-lg px-2 text-xs font-mono" />
+                </label>
+              </div>
+              <span id="s3AiPhotoNote" class="block text-[11px] text-slate-400"></span>
+            </div>
+            <div id="s3StockPhotoOpts" class="space-y-1.5">
+              <label for="s3PexelsKeyInput" class="block text-[11px] text-slate-400">Pexels API key (optional, gives a larger stock selection)</label>
+              <input type="password" id="s3PexelsKeyInput" oninput="localStorage.setItem('occ_pexels_key', this.value.trim())" placeholder="Optional: leave empty to use the built-in photo library" class="w-full h-9 bg-slate-950 border border-slate-700 rounded-xl px-3 text-xs font-mono" autocomplete="off" />
+            </div>
+            <span class="block text-[11px] text-slate-400">Each website gets photos for its own vertical (vet sites get pets, dental sites get dental clinics, and so on) in the hero, the about section and a photo gallery. Photos are copied into each S3 bucket on deploy. If AI photos fail (for example, the key has no image access), the stock library is used and the queue shows why.</span>
+          </div>
 
           <div id="s3SubscriberCountRow" class="hidden pt-2.5 border-t border-slate-800 space-y-1.5">
             <label for="s3SubscriberCountInput" class="block text-[11px] font-bold uppercase tracking-wider text-sky-400">
@@ -1855,6 +1893,45 @@
           </div>
         </div>
 
+        <div id="s3SiteSourcePanel" class="rounded-xl border border-emerald-500/40 bg-slate-900/70 p-3 space-y-2.5">
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
+            <div class="space-y-1 min-w-0">
+              <label for="s3SiteSourceSelect" class="block text-[11px] font-bold uppercase tracking-wider text-emerald-400">Website Files to Deploy</label>
+              <select id="s3SiteSourceSelect" onchange="toggleS3UploadPanel()" class="w-full h-9 bg-slate-950 border border-slate-700 rounded-xl px-3 text-xs font-semibold">
+                <option value="generate" selected>Generate websites (design engine / AI)</option>
+                <option value="upload">Upload my own website files</option>
+              </select>
+            </div>
+            <div id="s3UploadModeWrap" class="hidden space-y-1 min-w-0">
+              <label for="s3UploadModeSelect" class="block text-[11px] font-bold uppercase tracking-wider text-emerald-400">Which domains get which files</label>
+              <select id="s3UploadModeSelect" onchange="renderS3UploadSummary()" class="w-full h-9 bg-slate-950 border border-slate-700 rounded-xl px-3 text-xs">
+                <option value="same" selected>Same website on every domain</option>
+                <option value="per_domain">One site per domain (folder or ZIP named after the domain)</option>
+              </select>
+            </div>
+          </div>
+          <div id="s3UploadPanel" class="hidden space-y-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <label class="cursor-pointer px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold keep-white">
+                Choose Folder
+                <input type="file" id="s3UploadFolderInput" webkitdirectory directory multiple class="hidden" onchange="addS3UploadFiles(this.files); this.value=''" />
+              </label>
+              <label class="cursor-pointer px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 text-xs font-bold border border-emerald-500/40">
+                Choose Files / ZIP
+                <input type="file" id="s3UploadFilesInput" multiple class="hidden" onchange="addS3UploadFiles(this.files); this.value=''" />
+              </label>
+              <button type="button" onclick="clearS3UploadFiles()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold">Clear</button>
+            </div>
+            <div id="s3UploadDropZone" class="rounded-lg border border-dashed border-emerald-500/50 bg-slate-950/60 p-3 text-[11px] text-slate-400"
+                 ondragover="event.preventDefault(); this.classList.add('bg-emerald-500/10')"
+                 ondragleave="this.classList.remove('bg-emerald-500/10')"
+                 ondrop="event.preventDefault(); this.classList.remove('bg-emerald-500/10'); dropS3UploadFiles(event)">
+              <div id="s3UploadSummary">No files chosen. Drag a folder or ZIP here, or use the buttons above.</div>
+            </div>
+            <span id="s3UploadHelp" class="block text-[11px] text-slate-400"></span>
+          </div>
+        </div>
+
         <div class="flex flex-wrap items-center justify-between gap-4 text-xs font-semibold text-slate-300">
           <div class="flex flex-wrap gap-5">
             <label class="flex items-center gap-2 cursor-pointer"><input type="checkbox" name="add_www" value="true" checked class="rounded" /> Add proxied www CNAME</label>
@@ -1892,9 +1969,9 @@
             <p class="text-xs text-slate-400">Inspect per-domain design fingerprints, switch desktop/tablet/mobile previews, regenerate design/content, or publish.</p>
           </div>
           <div class="flex flex-wrap items-center gap-2 text-xs">
-            <button type="button" onclick="setS3PreviewViewport('desktop')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold">Desktop</button>
-            <button type="button" onclick="setS3PreviewViewport('tablet')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold">Tablet</button>
-            <button type="button" onclick="setS3PreviewViewport('mobile')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold">Mobile</button>
+            <button type="button" data-s3-vp="desktop" onclick="setS3PreviewViewport('desktop')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold">Desktop</button>
+            <button type="button" data-s3-vp="tablet" onclick="setS3PreviewViewport('tablet')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold">Tablet</button>
+            <button type="button" data-s3-vp="mobile" onclick="setS3PreviewViewport('mobile')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold">Mobile</button>
           </div>
         </div>
 
@@ -1935,8 +2012,14 @@
               <button type="button" onclick="document.getElementById('s3PreviewBox').classList.add('hidden')" class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 font-bold">Close</button>
             </div>
           </div>
-          <div class="flex justify-center bg-slate-900/70 p-3 rounded-xl border border-slate-800 overflow-auto">
-            <iframe id="s3PreviewFrame" sandbox="allow-scripts allow-same-origin" style="width: 100%; max-width: 100%; height: 420px; background: #ffffff; border-radius: 10px; border: 1px solid #cbd5e1; transition: width 0.2s ease;"></iframe>
+          <!-- The page is rendered at the real device width (1280 / 768 / 390 px) and scaled down to fit,
+               so "Desktop" really shows the desktop layout instead of a squeezed tablet one. -->
+          <div id="s3PreviewStage" class="bg-slate-900/70 rounded-xl border border-slate-800" style="position: relative; overflow: hidden; height: 680px;">
+            <iframe id="s3PreviewFrame" sandbox="allow-scripts allow-same-origin" style="position: absolute; top: 12px; left: 0; width: 1280px; height: 1000px; background: #ffffff; border-radius: 10px; border: 1px solid #cbd5e1; transform-origin: top left;"></iframe>
+          </div>
+          <div class="flex items-center justify-between text-[11px] text-slate-500">
+            <span id="s3PreviewScaleNote">Desktop view (1280px)</span>
+            <button type="button" onclick="openS3PreviewFullSize()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold">Open full size in new tab &#8599;</button>
           </div>
         </div>
       </div>
@@ -4814,6 +4897,7 @@
       const provider = getS3AiProvider();
       localStorage.setItem("occ_ai_provider", provider);
       applyS3AiProviderUi(provider);
+      if (typeof toggleS3PhotosRow === "function") toggleS3PhotosRow();
       setS3GeminiBadge(false, "Not Connected", `${S3_AI_PROVIDERS[provider].label} selected — enter its key and click Test Connection.`);
     }
 
@@ -4836,12 +4920,20 @@
     function restoreS3GeminiConfig() {
       const sel = document.getElementById("s3AiProviderSelect");
       const cb = document.getElementById("s3UseGeminiCheckbox");
-      const provider = S3_AI_PROVIDERS[localStorage.getItem("occ_ai_provider")] ? localStorage.getItem("occ_ai_provider") : "gemini";
+      let provider = S3_AI_PROVIDERS[localStorage.getItem("occ_ai_provider")] ? localStorage.getItem("occ_ai_provider") : "gemini";
+      if (!getS3AiSaved(provider).api_key) {
+        const firstWithKey = Object.keys(S3_AI_PROVIDERS).find(p => !!(getS3AiSaved(p).api_key || "").trim());
+        if (firstWithKey) {
+          provider = firstWithKey;
+          localStorage.setItem("occ_ai_provider", provider);
+        }
+      }
       if (sel) sel.value = provider;
       const inp = document.getElementById("s3GeminiApiKeyInput");
       if (inp && !inp.value) applyS3AiProviderUi(provider);
+      const hasSavedKey = !!(getS3AiSaved(provider).api_key || (inp && inp.value) || "").trim();
       const savedOn = localStorage.getItem("occ_gemini_enabled");
-      if (cb && savedOn === "1") {
+      if (cb && (savedOn === "1" || (savedOn !== "0" && hasSavedKey))) {
         cb.checked = true;
         if (typeof toggleS3GeminiKeyInput === "function") toggleS3GeminiKeyInput();
       }
@@ -5212,7 +5304,8 @@
         const rType = (cols[typeIdx] || "").trim().toUpperCase();
         const rName = (cols[nameIdx] || "").trim() || "@";
         const rContent = contentIdx >= 0 ? (cols[contentIdx] || "").trim() : "";
-        const rDomain = domIdx >= 0 ? (cols[domIdx] || "").trim().toLowerCase() : "";
+        const rawDom = domIdx >= 0 ? (cols[domIdx] || "").trim().toLowerCase() : "";
+        const rDomain = rawDom.replace(/^https?:\/\//i, "").split("/")[0].split(":")[0].replace(/\.+$/, "");
         if (!rType) continue;
         if (domIdx >= 0 && !rDomain) continue;
         rules.push({ domain: rDomain, type: rType, name: rName, content: rContent });
@@ -5357,15 +5450,20 @@
       document.getElementById("dnsMultiWriteFooter")?.classList.toggle("hidden", !isWriteSpecified);
       document.getElementById("dnsDeleteHelperPanel")?.classList.toggle("hidden", !(isDelSpecified || isDelete));
       document.getElementById("dnsTargetDomainsLeft")?.classList.toggle("hidden", hideTargetDomains);
+      document.getElementById("dnsCsvDryRunNote")?.classList.toggle("hidden", !hideTargetDomains);
       document.getElementById("dnsUploadDomainsWrap")?.classList.toggle("hidden", hideTargetDomains);
       document.getElementById("dnsCleanDomainsBtn")?.classList.toggle("hidden", hideTargetDomains);
       document.getElementById("dnsDomainsInput")?.classList.toggle("hidden", hideTargetDomains);
       document.getElementById("dnsScanHelperPanel")?.classList.toggle("hidden", hideTargetDomains);
       const submitBtn = document.getElementById("btnSubmitDns");
       if (submitBtn) {
+        const isAnyDelete = isDelCsv || isDelSpecified || isDelete;
         submitBtn.textContent = isDelCsv
           ? "🗑️ Delete Specified Records from CSV (Ctrl + Enter)"
-          : "🚀 Execute Bulk DNS (Ctrl + Enter)";
+          : (isDelSpecified || isDelete ? "🗑️ Delete Specified DNS Records (Ctrl + Enter)" : "🚀 Execute Bulk DNS (Ctrl + Enter)");
+        submitBtn.style.background = isAnyDelete
+          ? "linear-gradient(90deg, #e11d48, #dc2626)"
+          : "linear-gradient(90deg, #f97316, #f59e0b)";
       }
       const specBox = document.getElementById("dnsSpecifiedBuilder");
       const specTitle = document.getElementById("dnsSpecifiedTitle");
@@ -5704,6 +5802,14 @@
       if (isSpec && rowsBox && rowsBox.children.length === 0 && presetVal && typeof applyBulkDnsPreset === "function") {
         applyBulkDnsPreset(presetVal);
         return;
+      }
+      if (actionVal === "delete_csv") {
+        const fi = document.getElementById("dnsDeleteCsvFileInput");
+        const hidden = document.getElementById("dnsDeleteCsvJsonInput");
+        if (fi?.files?.[0] && (!hidden?.value || hidden.value === "[]")) {
+          uploadDnsDeleteCsvFile(fi, false);
+          return;
+        }
       }
       updateBulkDnsFields();
     }
@@ -10329,6 +10435,7 @@
       });
       toggleS3AddressCountry();
       toggleS3SubscriberCount();
+      toggleS3PhotosRow();
     }
 
     function getSelectedS3AddressCountries() {
@@ -10407,8 +10514,14 @@
       if (!cb.checked) {
         setS3GeminiBadge(false, "Not Connected", "AI toggle is off — websites use the built-in templates.");
       } else {
-        const label = (typeof S3_AI_PROVIDERS !== "undefined" && S3_AI_PROVIDERS[getS3AiProvider()]?.label) || "AI";
-        setS3GeminiBadge(false, "Not Connected", `Pick a provider (now: ${label}), enter its API key and click Test Connection.`);
+        const provider = getS3AiProvider();
+        const label = (typeof S3_AI_PROVIDERS !== "undefined" && S3_AI_PROVIDERS[provider]?.label) || "AI";
+        const keyVal = (document.getElementById("s3GeminiApiKeyInput")?.value || (typeof getS3AiSaved === "function" ? getS3AiSaved(provider).api_key : "") || "").trim();
+        if (keyVal) {
+          setS3GeminiBadge(true, "Key Saved", `${label} API key loaded and active for website generation.`);
+        } else {
+          setS3GeminiBadge(false, "Not Connected", `Pick a provider (now: ${label}), enter its API key and click Test Connection.`);
+        }
       }
     }
 
@@ -10574,6 +10687,7 @@
             }
             item.previewHtml = res.html;
             item.previewReady = true;
+            item.aiUsed = true;
             item.design = `AI Assistant (${mode === "edit" ? "edited" : "new"})`;
             item.genStatus = res.model || label;
             item.validation = "Passed (AI)";
@@ -10617,6 +10731,115 @@
       const row = document.getElementById("s3AddressCountryRow");
       if (!cb || !row) return;
       row.classList.toggle("hidden", !cb.checked);
+    }
+
+    const S3_MENU_BUTTONS = [
+      { key: "home", label: "Home", on: true },
+      { key: "about", label: "About", on: true },
+      { key: "services", label: "Services", on: true },
+      { key: "process", label: "Process / How It Works", on: true },
+      { key: "gallery", label: "Gallery (photos)", on: true },
+      { key: "faq", label: "FAQ", on: false },
+      { key: "contact", label: "Contact (highlighted button)", on: true }
+    ];
+
+    function renderS3MenuButtons() {
+      const box = document.getElementById("s3MenuButtonsList");
+      if (!box) return;
+      let saved = {};
+      try { saved = JSON.parse(localStorage.getItem("occ_menu_buttons") || "{}") || {}; } catch (e) { saved = {}; }
+      box.innerHTML = S3_MENU_BUTTONS.map(b => {
+        const st = saved[b.key] || {};
+        const on = typeof st.on === "boolean" ? st.on : b.on;
+        const name = escapeHtmlS3(st.name || "");
+        return `<label class="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5">
+          <input type="checkbox" class="rounded s3-menu-btn" data-key="${b.key}" ${on ? "checked" : ""} onchange="saveS3MenuButtons()" />
+          <span class="text-xs text-slate-200 w-28 shrink-0">${b.label}</span>
+          <input type="text" maxlength="30" class="s3-menu-name flex-1 min-w-0 h-7 bg-slate-900 border border-slate-700 rounded-md px-2 text-[11px]" data-key="${b.key}" value="${name}" placeholder="auto name" oninput="saveS3MenuButtons()" />
+        </label>`;
+      }).join("");
+      syncS3FaqMenuButton(true);
+    }
+
+    function saveS3MenuButtons() {
+      const out = {};
+      document.querySelectorAll("#s3MenuButtonsList .s3-menu-btn").forEach(cb => {
+        const name = document.querySelector(`#s3MenuButtonsList .s3-menu-name[data-key="${cb.dataset.key}"]`)?.value.trim() || "";
+        out[cb.dataset.key] = { on: cb.checked, name };
+      });
+      localStorage.setItem("occ_menu_buttons", JSON.stringify(out));
+    }
+
+    function setS3MenuButtons(mode) {
+      if (mode === "reset") localStorage.removeItem("occ_menu_buttons");
+      else {
+        document.querySelectorAll("#s3MenuButtonsList .s3-menu-btn").forEach(cb => { cb.checked = true; });
+        saveS3MenuButtons();
+      }
+      renderS3MenuButtons();
+    }
+
+    // The FAQ menu button and the "Include FAQ" module mean the same section: keep them in step.
+    function syncS3FaqMenuButton(fromMenu) {
+      const mod = document.getElementById("s3IncludeFaqCheckbox");
+      const btn = document.querySelector('#s3MenuButtonsList .s3-menu-btn[data-key="faq"]');
+      if (!mod || !btn) return;
+      if (fromMenu === true) { if (mod.checked && !btn.checked) btn.checked = true; return; }
+      btn.checked = mod.checked;
+      saveS3MenuButtons();
+    }
+
+    function getS3SitePages() {
+      const out = {};
+      document.querySelectorAll("#s3MenuButtonsList .s3-menu-btn").forEach(cb => {
+        if (!cb.checked) return;
+        out[cb.dataset.key] = document.querySelector(`#s3MenuButtonsList .s3-menu-name[data-key="${cb.dataset.key}"]`)?.value.trim() || "";
+      });
+      return out;
+    }
+
+    const S3_IMAGE_PROVIDERS = { gemini: 1, openai: 1, xai: 1, openrouter: 1 };
+
+    function toggleS3PhotosRow() {
+      const cb = document.getElementById("s3IncludePhotosCheckbox");
+      const row = document.getElementById("s3PhotosRow");
+      if (!cb || !row) return;
+      row.classList.toggle("hidden", !cb.checked);
+      const inp = document.getElementById("s3PexelsKeyInput");
+      if (inp && !inp.value) inp.value = localStorage.getItem("occ_pexels_key") || "";
+      const sel = document.getElementById("s3PhotoSourceSelect");
+      if (sel && !sel.dataset.restored) {
+        sel.dataset.restored = "1";
+        const saved = localStorage.getItem("occ_photo_source");
+        if (saved && sel.querySelector(`option[value="${saved}"]`)) sel.value = saved;
+        const ps = document.getElementById("s3PhotoPoolSizeInput");
+        if (ps) ps.value = localStorage.getItem("occ_photo_pool_size") || ps.value;
+        const im = document.getElementById("s3AiImageModelInput");
+        if (im) im.value = localStorage.getItem("occ_ai_image_model") || "";
+      }
+      const src = sel?.value || "stock";
+      const isAi = src.startsWith("ai_");
+      document.getElementById("s3AiPhotoOpts")?.classList.toggle("hidden", !isAi);
+      document.getElementById("s3StockPhotoOpts")?.classList.toggle("hidden", isAi);
+      const note = document.getElementById("s3AiPhotoNote");
+      if (note && isAi) {
+        const prov = typeof getS3AiProvider === "function" ? getS3AiProvider() : "gemini";
+        const label = (typeof S3_AI_PROVIDERS !== "undefined" && S3_AI_PROVIDERS[prov]?.label) || prov;
+        const hasKey = !!(document.getElementById("s3GeminiApiKeyInput")?.value || "").trim();
+        if (!S3_IMAGE_PROVIDERS[prov]) {
+          note.innerHTML = `<span class="text-amber-400">${label} cannot create images.</span> Choose Google Gemini, OpenAI, xAI Grok or OpenRouter in the AI settings above, or the stock library.`;
+        } else if (!hasKey) {
+          note.innerHTML = `<span class="text-amber-400">Enter your ${label} API key in the AI settings above.</span> It is used for photos even when “Connect AI” for the page design is off.`;
+        } else {
+          note.innerHTML = src === "ai_unique"
+            ? `Photos are made by ${label} for every domain (4 each). 1,000 domains = about 4,000 images: slow, and billed by ${label}.`
+            : `Photos are made by ${label}, once per vertical, and saved for reuse: the first site of each vertical takes about 30 seconds; later sites and batches use the saved set at no cost.`;
+        }
+      }
+    }
+
+    function getS3PhotosApiKey() {
+      return (document.getElementById("s3PexelsKeyInput")?.value || localStorage.getItem("occ_pexels_key") || "").trim();
     }
 
     function toggleS3SubscriberCount() {
@@ -10716,12 +10939,49 @@
     var s3PreviewModeSource = "queue";
     var s3ActiveReportPreviewIdx = 0;
 
+    var s3PreviewViewportMode = "desktop";
+    const S3_PREVIEW_WIDTHS = { desktop: 1280, tablet: 768, mobile: 390 };
+
     function setS3PreviewViewport(mode) {
+      s3PreviewViewportMode = S3_PREVIEW_WIDTHS[mode] ? mode : "desktop";
+      document.querySelectorAll("[data-s3-vp]").forEach(b => {
+        const on = b.getAttribute("data-s3-vp") === s3PreviewViewportMode;
+        b.classList.toggle("bg-sky-600", on);
+        b.classList.toggle("text-white", on);
+        b.classList.toggle("bg-slate-800", !on);
+      });
+      fitS3PreviewFrame();
+    }
+
+    function fitS3PreviewFrame() {
       const frame = document.getElementById("s3PreviewFrame");
-      if (!frame) return;
-      if (mode === "mobile") frame.style.width = "390px";
-      else if (mode === "tablet") frame.style.width = "768px";
-      else frame.style.width = "100%";
+      const stage = document.getElementById("s3PreviewStage");
+      if (!frame || !stage) return;
+      const devW = S3_PREVIEW_WIDTHS[s3PreviewViewportMode] || 1280;
+      const pad = 12;
+      const avail = Math.max(200, stage.clientWidth - pad * 2);
+      const scale = Math.min(1, avail / devW);
+      const stageH = stage.clientHeight || 680;
+      frame.style.width = devW + "px";
+      frame.style.height = Math.round((stageH - pad * 2) / scale) + "px";
+      frame.style.transform = `scale(${scale})`;
+      frame.style.left = Math.round((stage.clientWidth - devW * scale) / 2) + "px";
+      const note = document.getElementById("s3PreviewScaleNote");
+      if (note) {
+        const label = s3PreviewViewportMode.charAt(0).toUpperCase() + s3PreviewViewportMode.slice(1);
+        note.textContent = `${label} view (${devW}px)` + (scale < 1 ? ` shown at ${Math.round(scale * 100)}% — scroll inside the preview to see the whole page` : "");
+      }
+    }
+    window.addEventListener("resize", () => fitS3PreviewFrame());
+
+    function openS3PreviewFullSize() {
+      let html = "";
+      if (s3PreviewModeSource === "queue") html = s3QueueState[s3ActivePreviewIdx]?.previewHtml || "";
+      if (!html) html = document.getElementById("s3PreviewFrame")?.srcdoc || "";
+      if (!html) { alert("Nothing to open yet: run Preview & Queue first."); return; }
+      const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+      window.open(url, "_blank", "noopener");
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
     }
 
     function buildS3PreviewPayload(domainsList, regenSeed = 0) {
@@ -10745,6 +11005,11 @@
         include_faq: document.getElementById("s3IncludeFaqCheckbox")?.checked || false,
         include_social_links: document.getElementById("s3IncludeSocialLinksCheckbox")?.checked || false,
         include_photos: document.getElementById("s3IncludePhotosCheckbox")?.checked || false,
+        photos_api_key: getS3PhotosApiKey(),
+        photo_source: document.getElementById("s3PhotoSourceSelect")?.value || "stock",
+        site_pages: document.getElementById("s3MenuButtonsList")?.children.length ? getS3SitePages() : null,
+        photo_pool_size: parseInt(document.getElementById("s3PhotoPoolSizeInput")?.value || "10", 10) || 10,
+        ai_image_model: (document.getElementById("s3AiImageModelInput")?.value || "").trim(),
         include_seo_pack: document.getElementById("s3IncludeSeoPackCheckbox")?.checked || false,
         include_infoscience: document.getElementById("s3IncludeInfoscienceCheckbox")?.checked || false,
         include_address: document.getElementById("s3IncludeAddressCheckbox")?.checked || false,
@@ -10776,9 +11041,11 @@
         regenSeed: 0,
         previewHtml: `<!DOCTYPE html><html><body style="font-family:system-ui,sans-serif;padding:32px;background:#f8fafc;color:#0f172a;"><h2>Generating unique site for ${escapeHtmlS3(d)}...</h2><p>Engine: ${useGem ? (S3_AI_PROVIDERS[getS3AiProvider()]?.label || "AI") : "Local Design Engine"}</p></body></html>`
       }));
-      document.getElementById("s3BatchWorkspacePanel")?.classList.remove("hidden");
+      const wsPanel = document.getElementById("s3BatchWorkspacePanel");
+      wsPanel?.classList.remove("hidden");
       renderS3ProgressTable();
       openS3Preview(0);
+      wsPanel?.scrollIntoView({ behavior: "smooth", block: "start" });
 
       try {
         const resp = await fetch("/api/s3-preview-generate", {
@@ -10798,12 +11065,33 @@
               ? ((it.modules_added || []).length ? `Passed (AI) • +${it.modules_added.length} module(s) added` : "Passed (AI)")
               : (useGem && it.gemini_error ? "Fallback Used" : "Passed");
             s3QueueState[idx].previewHtml = it.preview_html || s3QueueState[idx].previewHtml;
-            if (it.preview_html) s3QueueState[idx].previewReady = true;
+            if (it.preview_html) {
+              s3QueueState[idx].previewReady = true;
+              s3QueueState[idx].aiUsed = !!it.gemini_used;
+            }
           });
           renderS3ProgressTable();
           openS3Preview(s3ActivePreviewIdx >= 0 ? s3ActivePreviewIdx : 0);
+        } else {
+          const errMsg = res?.error || `HTTP ${resp.status}`;
+          s3QueueState.forEach(item => {
+            item.genStatus = "Failed";
+            item.validation = errMsg;
+          });
+          renderS3ProgressTable();
+          const meta = document.getElementById("s3PreviewMeta");
+          if (meta) meta.textContent = `Preview failed: ${errMsg}`;
         }
-      } catch {}
+      } catch (err) {
+        const errMsg = err?.message || "Preview request failed";
+        s3QueueState.forEach(item => {
+          item.genStatus = "Failed";
+          item.validation = errMsg;
+        });
+        renderS3ProgressTable();
+        const meta = document.getElementById("s3PreviewMeta");
+        if (meta) meta.textContent = `Preview failed: ${errMsg}`;
+      }
     }
 
     function renderS3ProgressTable() {
@@ -10848,6 +11136,7 @@
         }
       }
       if (frame) frame.srcdoc = item.previewHtml;
+      if (typeof fitS3PreviewFrame === "function") requestAnimationFrame(() => setS3PreviewViewport(s3PreviewViewportMode));
 
       async function regenSingleS3Item(modeLabel) {
         item.regenSeed = (item.regenSeed || idx || 0) + 1;
@@ -10862,15 +11151,22 @@
           });
           const res = await resp.json();
           const it = res?.items?.[0];
-          if (it) {
+          if (resp.ok && res?.ok && it) {
             item.websiteType = it.website_type || item.websiteType;
             item.industry = it.industry || item.industry;
             item.design = it.design || item.design;
             item.genStatus = it.engine || `Regenerated ${modeLabel}`;
             item.previewHtml = it.preview_html || item.previewHtml;
-            if (it.preview_html) item.previewReady = true;
+            if (it.preview_html) {
+              item.previewReady = true;
+              item.aiUsed = !!it.gemini_used;
+            }
+          } else {
+            item.genStatus = res?.error || `HTTP ${resp.status}`;
           }
-        } catch {}
+        } catch (err) {
+          item.genStatus = err?.message || `Regenerate ${modeLabel} failed`;
+        }
         renderS3ProgressTable();
         openS3Preview(idx);
       }
@@ -11425,6 +11721,7 @@
         }
       }
       if (frame) frame.srcdoc = row.preview_html;
+      if (typeof fitS3PreviewFrame === "function") requestAnimationFrame(() => setS3PreviewViewport(s3PreviewViewportMode));
       box?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     };
 
@@ -11440,6 +11737,100 @@
       if (!domains.length || s3IsRunning) return;
       await window.runS3DeployFromForm(null, domains);
     };
+
+    // ---- "Upload my own website files" ----
+    let s3UploadFiles = []; // [{path, file}]
+    const S3_UPLOAD_SKIP = /(^|\/)(\.|__MACOSX\/|Thumbs\.db$|desktop\.ini$)/i;
+
+    window.toggleS3UploadPanel = function () {
+      const on = document.getElementById("s3SiteSourceSelect")?.value === "upload";
+      document.getElementById("s3UploadPanel")?.classList.toggle("hidden", !on);
+      document.getElementById("s3UploadModeWrap")?.classList.toggle("hidden", !on);
+      renderS3UploadSummary();
+    };
+
+    window.addS3UploadFiles = function (fileList, basePaths) {
+      const have = new Set(s3UploadFiles.map(f => f.path));
+      Array.from(fileList || []).forEach((file, i) => {
+        const path = String((basePaths && basePaths[i]) || file.webkitRelativePath || file.name).replace(/\\/g, "/");
+        if (!path || S3_UPLOAD_SKIP.test(path) || have.has(path)) return;
+        have.add(path);
+        s3UploadFiles.push({ path, file });
+      });
+      renderS3UploadSummary();
+    };
+
+    window.clearS3UploadFiles = function () {
+      s3UploadFiles = [];
+      renderS3UploadSummary();
+    };
+
+    // Drag & drop of folders: walk the directory entries so paths keep their folder.
+    window.dropS3UploadFiles = async function (ev) {
+      const items = Array.from(ev.dataTransfer?.items || []);
+      const entries = items.map(it => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean);
+      if (!entries.length) { addS3UploadFiles(ev.dataTransfer?.files); return; }
+      const files = [], paths = [];
+      const readDir = (dir) => new Promise(res => {
+        const reader = dir.createReader(); const all = [];
+        const next = () => reader.readEntries(batch => { if (!batch.length) return res(all); all.push(...batch); next(); }, () => res(all));
+        next();
+      });
+      const walk = async (entry, prefix) => {
+        if (entry.isFile) {
+          const f = await new Promise((res, rej) => entry.file(res, rej)).catch(() => null);
+          if (f) { files.push(f); paths.push(prefix + entry.name); }
+        } else if (entry.isDirectory) {
+          for (const child of await readDir(entry)) await walk(child, prefix + entry.name + "/");
+        }
+      };
+      for (const e of entries) await walk(e, "");
+      addS3UploadFiles(files, paths);
+    };
+
+    window.renderS3UploadSummary = function () {
+      const box = document.getElementById("s3UploadSummary");
+      const help = document.getElementById("s3UploadHelp");
+      const mode = document.getElementById("s3UploadModeSelect")?.value || "same";
+      if (help) {
+        help.innerHTML = mode === "per_domain"
+          ? "Name each site's folder or ZIP after its domain, e.g. <code class=\"font-mono\">brandone.com/index.html</code> or <code class=\"font-mono\">brandone.com.zip</code>. Domains in the list without a matching folder/ZIP are reported as failed."
+          : "The same files go to every domain in the list. The home page must be <code class=\"font-mono\">index.html</code> (it may sit inside one top folder or ZIP). CSS, JS, images and sub-pages are uploaded with their folders kept. If the upload has folders named after your domains (e.g. a ZIP with <code class=\"font-mono\">brandone.com/index.html</code> inside), each domain gets its own folder automatically.";
+      }
+      if (!box) return;
+      if (!s3UploadFiles.length) { box.textContent = "No files chosen. Drag a folder or ZIP here, or use the buttons above."; return; }
+      const bytes = s3UploadFiles.reduce((n, f) => n + (f.file.size || 0), 0);
+      const mb = (bytes / 1048576).toFixed(bytes > 1048576 ? 1 : 2);
+      const zips = s3UploadFiles.filter(f => /\.zip$/i.test(f.path)).length;
+      let groups = "";
+      if (mode === "per_domain") {
+        const tops = new Set(s3UploadFiles.map(f => f.path.includes("/") ? f.path.split("/")[0].toLowerCase() : (/\.zip$/i.test(f.path) ? f.path.slice(0, -4).toLowerCase() : "")).filter(Boolean));
+        const domains = parseS3Domains(document.getElementById("s3DomainsInput")?.value || "");
+        const matched = domains.filter(d => tops.has(d) || tops.has("www." + d));
+        groups = `<div class="mt-1">Sites found: <b>${tops.size}</b> • matching the domain list: <b>${matched.length}/${domains.length}</b></div>`;
+      }
+      const list = s3UploadFiles.slice(0, 8).map(f => `<div class="font-mono truncate">${escapeHtmlS3Upload(f.path)}</div>`).join("");
+      const more = s3UploadFiles.length > 8 ? `<div>…and ${s3UploadFiles.length - 8} more</div>` : "";
+      const noIndex = !zips && mode === "same" && !s3UploadFiles.some(f => /(^|\/)index\.html?$/i.test(f.path))
+        ? `<div class="mt-1 text-amber-400 font-semibold">No index.html found — the site needs a home page named index.html.</div>` : "";
+      box.innerHTML = `<div class="text-emerald-300 font-bold">${s3UploadFiles.length} file(s) • ${mb} MB${zips ? ` • ${zips} ZIP` : ""}</div>${groups}${noIndex}<div class="mt-1 space-y-0.5">${list}${more}</div>`;
+    };
+
+    function escapeHtmlS3Upload(s) {
+      return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    async function readS3UploadFilesBase64() {
+      const toB64 = (file) => new Promise((res, rej) => {
+        const r = new FileReader();
+        r.onload = () => res(String(r.result).split(",", 2)[1] || "");
+        r.onerror = () => rej(r.error);
+        r.readAsDataURL(file);
+      });
+      const out = [];
+      for (const f of s3UploadFiles) out.push({ path: f.path, b64: await toB64(f.file) });
+      return out;
+    }
 
     window.runS3DeployFromForm = async function (customActionOverride = null, overrideDomains = null) {
       if (s3IsRunning) return;
@@ -11478,7 +11869,11 @@
           fd.get("custom_industry") ||
           ""
         ).trim(),
-        reference_url: (fd.get("reference_url") || "").trim(),
+        reference_url: (
+          document.getElementById("s3ReferenceUrlInput")?.value ||
+          fd.get("reference_url") ||
+          ""
+        ).trim(),
         custom_prompt: customPrompt,
         use_gemini: document.getElementById("s3UseGeminiCheckbox")?.checked || false,
         ...getS3AiPayloadFields(),
@@ -11491,6 +11886,11 @@
         include_social_links:
           document.getElementById("s3IncludeSocialLinksCheckbox")?.checked || false,
         include_photos: document.getElementById("s3IncludePhotosCheckbox")?.checked || false,
+        photos_api_key: getS3PhotosApiKey(),
+        photo_source: document.getElementById("s3PhotoSourceSelect")?.value || "stock",
+        site_pages: document.getElementById("s3MenuButtonsList")?.children.length ? getS3SitePages() : null,
+        photo_pool_size: parseInt(document.getElementById("s3PhotoPoolSizeInput")?.value || "10", 10) || 10,
+        ai_image_model: (document.getElementById("s3AiImageModelInput")?.value || "").trim(),
         include_seo_pack: document.getElementById("s3IncludeSeoPackCheckbox")?.checked || false,
         include_infoscience:
           document.getElementById("s3IncludeInfoscienceCheckbox")?.checked || false,
@@ -11523,12 +11923,36 @@
         confirm_overwrite: document.getElementById("s3ConfirmOverwrite")?.checked || false
       };
 
+      const useOwnFiles = payload.s3_action === "deploy" && document.getElementById("s3SiteSourceSelect")?.value === "upload";
+      if (useOwnFiles) {
+        if (!s3UploadFiles.length) {
+          renderS3FormattedResults({ ok: false, error: "Website Files to Deploy is set to 'Upload my own website files' — choose a folder or ZIP first." }, []);
+          return;
+        }
+        const totalBytes = s3UploadFiles.reduce((n, f) => n + (f.file.size || 0), 0);
+        if (totalBytes > 300 * 1048576) {
+          renderS3FormattedResults({ ok: false, error: "Uploaded files are larger than 300 MB." }, []);
+          return;
+        }
+        payload.site_source = "upload";
+        payload.upload_mode = document.getElementById("s3UploadModeSelect")?.value || "same";
+        try {
+          payload.upload_files = await readS3UploadFilesBase64();
+        } catch (e) {
+          renderS3FormattedResults({ ok: false, error: `Could not read the chosen files: ${e?.message || e}` }, []);
+          return;
+        }
+      }
+
       // Publish the sites already generated in "Preview & Queue" instead of generating them again.
-      if (payload.s3_action === "deploy" && Array.isArray(s3QueueState) && s3QueueState.length) {
+      if (!useOwnFiles && payload.s3_action === "deploy" && Array.isArray(s3QueueState) && s3QueueState.length) {
         const wanted = new Set(domains.map(d => d.toLowerCase()));
+        // With AI connected, only reuse previews the AI really made; template or fallback previews
+        // are generated again by the AI during deploy.
+        const aiOn = !!payload.use_gemini;
         const prebuilt = {};
         s3QueueState.forEach(it => {
-          if (it && it.previewReady && it.previewHtml && wanted.has(String(it.domain).toLowerCase())) prebuilt[String(it.domain).toLowerCase()] = it.previewHtml;
+          if (it && it.previewReady && it.previewHtml && (!aiOn || it.aiUsed) && wanted.has(String(it.domain).toLowerCase())) prebuilt[String(it.domain).toLowerCase()] = it.previewHtml;
         });
         if (Object.keys(prebuilt).length) payload.prebuilt_html = prebuilt;
       }
@@ -14830,6 +15254,7 @@
     toggleDynaNsMode();
     initS3TypeSelector();
     restoreS3GeminiConfig();
+    renderS3MenuButtons();
     initSesReportsTab();
     initGwsTab();
     syncDnsDomainCount();

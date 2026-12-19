@@ -23,7 +23,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from fastapi import FastAPI, Request, Form, UploadFile, File
-from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
+from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, FileResponse
 from fastapi.templating import Jinja2Templates
 
 app = FastAPI(title="Operations Control Center")
@@ -11356,19 +11356,40 @@ def _analyze_domain_profile(
     dom_low = domain.lower()
     corpus_low = (ref_corpus or "")[:6000].lower()
 
+    # Specific verticals first: on a tie the earlier entry wins, so "pawsvetclinic" is veterinary, not
+    # generic healthcare. Keywords are stems long enough not to hide inside unrelated words.
     keyword_map = {
-        "technology_saas": ("saas", "technology_saas", ("tech", "cloud", "ai", "data", "soft", "cyber", "saas", "labs", "app", "dev", "api", "quant")),
-        "finance": ("business", "finance", ("fin", "lend", "loan", "mortgage", "equity", "invest", "capital", "wealth", "fund", "credit", "bank", "pay")),
+        "veterinary_pet_care": ("business", "veterinary_pet_care", ("vets", "vetclinic", "vetcare", "veterin", "paws", "pawcare", "pawclinic", "pawvet", "furry", "petclinic", "pets", "petcare", "puppy", "dogs", "canine", "feline", "kitten", "animal")),
+        "dental_care": ("business", "dental_care", ("dental", "dentist", "teeth", "tooth", "smile", "ortho", "implant")),
+        "fitness_wellness": ("business", "fitness_wellness", ("fitness", "gym", "yoga", "pilates", "workout", "crossfit", "athlet", "trainer", "muscle")),
+        "accounting_tax": ("business", "accounting_tax", ("account", "tax", "cpa", "bookkeep", "payroll", "audit")),
+        "insurance_brokerage": ("business", "insurance_brokerage", ("insur", "assur", "underwrit")),
+        "home_services": ("business", "home_services", ("plumb", "electric", "hvac", "handyman", "repair", "cleaning", "maid", "pest", "locksmith", "lawn", "landscap", "garden")),
+        "construction_contracting": ("business", "construction_contracting", ("construct", "build", "contractor", "roofing", "roofer", "concrete", "remodel")),
+        "automotive_services": ("business", "automotive_services", ("auto", "motor", "garage", "carwash", "cars", "tyre", "tire", "mechanic", "detailing")),
+        "hr_recruitment": ("business", "hr_recruitment", ("recruit", "talent", "hiring", "staffing", "jobs", "career", "workforce")),
+        "cybersecurity": ("saas", "cybersecurity", ("cyber", "secur", "infosec", "firewall", "threat")),
+        "interior_design": ("portfolio", "interior_design", ("interior", "decor", "furnish")),
+        "photography_media": ("portfolio", "photography_media", ("photo", "film", "video", "media", "pictures", "lens")),
+        "agriculture_agritech": ("business", "agriculture_agritech", ("farm", "agri", "harvest", "crop", "organic", "dairy")),
+        "event_management": ("business", "event_management", ("event", "wedding", "party", "celebrat", "festival", "venue")),
+        "supply_chain_logistics": ("business", "supply_chain_logistics", ("logist", "freight", "cargo", "shipping", "courier", "fleet", "transport", "warehouse")),
+        "manufacturing_engineering": ("business", "manufacturing_engineering", ("manufact", "industr", "machin", "engineer", "fabricat", "factory")),
+        "architecture_urban_design": ("portfolio", "architecture_urban_design", ("architect",)),
+        "consulting_strategy": ("business", "consulting_strategy", ("consult", "advisory", "strategy", "advisors")),
+        "clean_energy_systems": ("saas", "clean_energy_systems", ("solar", "energy", "power", "renewable", "wind")),
+        "technology_saas": ("saas", "technology_saas", ("tech", "cloud", "ai", "data", "soft", "saas", "labs", "app", "dev", "api", "quant")),
+        "finance": ("business", "finance", ("fin", "lend", "loan", "mortgage", "equity", "invest", "capital", "wealth", "fund", "credit", "bank", "pay", "rates", "borrow", "refinance")),
         "ecommerce_retail": ("ecommerce", "ecommerce_retail", ("shop", "store", "mart", "buy", "cart", "goods", "supply", "outlet")),
         "fashion_lifestyle": ("ecommerce", "fashion_lifestyle", ("wear", "style", "apparel", "boutique", "studio", "craft", "atelier")),
         "food_restaurant": ("restaurant", "food_restaurant", ("food", "cafe", "kitchen", "grill", "bistro", "dining", "roast", "bake", "eat")),
         "travel_hospitality": ("business", "travel_hospitality", ("hotel", "stay", "resort", "travel", "trip", "tour", "voyage", "lodge")),
-        "healthcare": ("business", "healthcare", ("health", "clinic", "vital", "wellness", "dental", "medical", "pharma")),
+        "healthcare": ("business", "healthcare", ("health", "clinic", "vital", "wellness", "medical", "pharma", "doctor", "nurse")),
         "real_estate": ("business", "real_estate", ("realty", "estate", "homes", "property", "housing", "realtor")),
         "legal_services": ("business", "legal_services", ("legal", "notary", "attorney", "counsel", "advocate", "lawfirm")),
         "marketing_agency": ("business", "marketing_agency", ("agency", "marketing", "creative", "advertising", "seo")),
         "personal_portfolio": ("portfolio", "personal_portfolio", ("portfolio", "resume", "designer")),
-        "education": ("business", "education", ("school", "college", "academy", "course", "campus", "tutor")),
+        "education": ("business", "education", ("school", "college", "academy", "course", "campus", "tutor", "educat", "learn", "teach", "study")),
         "nonprofit": ("general", "nonprofit", ("nonprofit", "charity", "foundation", "relief")),
     }
 
@@ -11381,15 +11402,22 @@ def _analyze_domain_profile(
         resolved_industry = custom_industry.strip()
         matched_hits = 2
     elif ind_mode in ("auto_domain", "auto_content"):
-        source_text = corpus_low if (ind_mode == "auto_content" and corpus_low) else dom_low
+        # "Auto from content" reads the reference page first; "Auto from domain" reads the domain first.
+        # The other source is only a fallback, so a reference URL never turns e.g. a cafe domain into a lender.
+        sources = [corpus_low, dom_low] if ind_mode == "auto_content" else [dom_low, corpus_low]
         best_ind = ""
         best_score = 0
-        for ind_k, (b_key, _, kws) in keyword_map.items():
-            sc = sum(source_text.count(k) for k in kws)
-            if sc > best_score:
-                best_score = sc
-                best_ind = ind_k
-                bucket = b_key
+        for source_text in sources:
+            if not source_text:
+                continue
+            for ind_k, (b_key, _, kws) in keyword_map.items():
+                sc = sum(source_text.count(k) for k in kws)
+                if sc > best_score:
+                    best_score = sc
+                    best_ind = ind_k
+                    bucket = b_key
+            if best_score > 0:
+                break
         matched_hits = best_score
         if best_score > 0:
             resolved_industry = best_ind
@@ -11469,9 +11497,11 @@ def _analyze_domain_profile(
 
 _META_PROMPT_RE = re.compile(
     r"\b(?:imagine you are|act as|you are an?|creative director|senior web developer|"
-    r"senior frontend|award[- ]winning|build a|create an?|generate an?|design an?|"
+    r"senior frontend|award[- ]winning|build a|create an?|generate an?|design an?|make it|"
     r"experiment with|single[- ]file html|output only|visually stunning website|"
-    r"prompt directives?|ui/ux|modern website|responsive website)\b",
+    r"prompt directives?|ui/ux|modern website|responsive website|landing page|"
+    r"inspired by|color palette|theme|centered hero|split[- ]screen|bento|editorial|"
+    r"navigation|footer|calculator|interactive)\b",
     re.I,
 )
 
@@ -11530,14 +11560,27 @@ def _parse_prompt_directives(prompt_text: str, domain: str = "", brand: str = ""
     elif any(k in low for k in ("split", "two-column", "2-column")):
         directives["template_override"] = 0
 
-    cleaned_clauses = re.split(r"[,;|\n]+|\b(?:with|including|featuring|focused on)\b", p, flags=re.I)
+    # "Law firm with contract reviews, employment law": the part before the first "with" names the
+    # business itself, so only the part after it lists services.
+    intro_split = re.split(r"\b(?:with|including|featuring|focused on|offering|specializing in)\b", p, maxsplit=1, flags=re.I)
+    topic_source = intro_split[1] if len(intro_split) == 2 and intro_split[1].strip() else p
+    cleaned_clauses = re.split(r"[,;|\n]+|\b(?:with|including|featuring|focused on)\b", topic_source, flags=re.I)
     topics = []
     noise_re = re.compile(
         r"^(?:a |an |the |create |build |make |generate |website |site |page |with |for |using |clean |modern |light |palette |color |theme )+",
         re.I,
     )
+    # Clauses about page features or styling ("pricing tiers and newsletter signup", "dark hero") are
+    # layout requests, not the business's services, so they never become service cards.
+    page_feature_re = re.compile(
+        r"\b(?:pricing|price tiers?|tiers|newsletter|sign[- ]?ups?|subscribe|subscription form|"
+        r"forms?|faqs?|testimonials?|cta|buttons?|hero|sections?|layout|fonts?|typography|"
+        r"dark|light|minimal(?:ist)?|mobile|responsive|cookie|banner|modal|sidebar|grid|"
+        r"animations?|header|logo|icons?|colou?rs?|gradient|look and feel)\b",
+        re.I,
+    )
     for ch in cleaned_clauses:
-        if _META_PROMPT_RE.search(ch):
+        if _META_PROMPT_RE.search(ch) or page_feature_re.search(ch):
             continue
         t = noise_re.sub("", ch).strip(" .:-")
         if 4 <= len(t) <= 52 and t.lower() not in [x.lower() for x in topics]:
@@ -11613,6 +11656,9 @@ GEMINI_AUTO_TYPE_ROTATION = [
 
 import threading as _threading
 import site_composer as _site_composer
+import site_designer as _site_designer
+import site_photos as _site_photos
+import ai_images as _ai_images
 
 _GEMINI_ENDPOINT_CACHE: dict[str, tuple[str, str]] = {}
 _GEMINI_MODELS_CACHE: dict[str, tuple[float, list[str], bool]] = {}
@@ -11683,8 +11729,9 @@ _CLAUDE_FALLBACK_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable
 _AI_MODELS_CACHE: dict[str, tuple[float, list[str]]] = {}
 _AI_BATCH_SEM = _threading.Semaphore(_AI_PARALLEL)
 _AI_SYSTEM_PROMPT = (
-    "You are an expert web designer and frontend engineer. You answer with ONE complete, valid, "
-    "single-file HTML5 document (inline CSS and JS) and nothing else: no markdown fences, no notes."
+    "You are an elite creative director, brand strategist, and senior frontend engineer. "
+    "You output ONE complete, agency-grade, responsive single-file HTML5 document (rich semantic CSS with :root design tokens, "
+    "Google Fonts, interactive vanilla JS components, and accessible WCAG AA contrast) and nothing else: no markdown fences, no commentary."
 )
 
 
@@ -11950,15 +11997,16 @@ def _ai_test_connection(provider: str, api_key: str, model: str = "") -> dict:
 
 def _get_gemini_models_to_try() -> list[str]:
     env_model = (os.environ.get("GEMINI_MODEL") or "").strip()
+    # Full-size models first: "lite" models write noticeably plainer websites, so they are last resorts.
     candidates = [
         env_model,
         "gemini-flash-latest",
-        "gemini-flash-lite-latest",
         "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
-        "gemini-2.0-flash",
-        "gemini-2.0-flash-lite",
         "gemini-2.5-pro",
+        "gemini-2.0-flash",
+        "gemini-flash-lite-latest",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash-lite",
     ]
     out = []
     for m in candidates:
@@ -12013,18 +12061,17 @@ def _discover_gemini_studio_models(api_key: str, timeout: int = 10) -> tuple[lis
         def _score(m: str) -> tuple[int, int, str]:
             ml = m.lower()
             is_preview = ("preview" in ml) or ("exp" in ml) or ml.startswith("gemini-3")
+            # Full-size flash/pro models before any "lite" model (lite pages are visibly plainer).
             if "gemini-2.5-flash" in ml and "lite" not in ml and not is_preview:
                 return (0, 0, ml)
-            if "gemini-2.5-flash-lite" in ml and not is_preview:
+            if "gemini" in ml and "flash" in ml and "lite" not in ml and not is_preview:
                 return (1, 0, ml)
-            if "gemini-2.0-flash" in ml and "lite" not in ml and not is_preview:
-                return (2, 0, ml)
-            if "gemini-2.0-flash-lite" in ml and not is_preview:
-                return (3, 0, ml)
-            if "gemini" in ml and "flash" in ml and not is_preview:
-                return (4, 0, ml)
             if "gemini-2.5-pro" in ml and not is_preview:
-                return (5, 0, ml)
+                return (2, 0, ml)
+            if "gemini-2.0-flash" in ml and "lite" not in ml and not is_preview:
+                return (3, 0, ml)
+            if "gemini" in ml and "lite" in ml and not is_preview:
+                return (5, 0 if "2.5" in ml else 1, ml)
             if "gemini" in ml and not is_preview:
                 return (6, 0 if "flash" in ml else 1, ml)
             if "gemini" in ml:
@@ -12393,6 +12440,8 @@ def _build_gemini_variation_blueprint(
     custom_industry: str = "",
     custom_prompt: str = "",
     regen_seed: int = 0,
+    ref_corpus: str = "",
+    ref_data: dict | None = None,
 ) -> dict:
     clean_type = (website_type or "auto").strip().lower()
     digest = hashlib.sha256(f"{domain}::{batch_idx}::{regen_seed}".encode("utf-8")).hexdigest()
@@ -12415,6 +12464,7 @@ def _build_gemini_variation_blueprint(
         custom_industry=custom_industry,
         website_type=resolved_type_key if clean_type != "auto" else "auto",
         custom_prompt=custom_prompt,
+        ref_corpus=ref_corpus,
         batch_idx=batch_idx + regen_seed,
     )
     layout_idx = (batch_idx + regen_seed) % len(GEMINI_LAYOUT_BLUEPRINTS)
@@ -12431,6 +12481,11 @@ def _build_gemini_variation_blueprint(
         acc, soft, brd, ink, _ = prompt_dir["color_key"]
         palette_name = f"Prompt-Specified ({palette_name})"
         palette_spec = f"Primary {acc}, Accent {ink}, Surface {soft}, Border {brd}, Text #0f172a"
+    elif isinstance(ref_data, dict) and ref_data.get("ok") and ref_data.get("accent_color"):
+        ref_pal = _derive_palette_from_hex(ref_data["accent_color"])
+        if ref_pal:
+            palette_name = f"Reference-Inspired ({ref_data.get('host') or 'URL'})"
+            palette_spec = f"Primary {ref_pal['accent']}, Accent {ref_pal['ink']}, Surface {ref_pal['accent_soft']}, Border {ref_pal['border']}, Text #0f172a"
 
     stem = (domain.split(".")[0] or domain).replace("-", " ").replace("_", " ")
     niche_seed = profile.get("niche_seed") or {}
@@ -12479,10 +12534,15 @@ def _generate_gemini_site_with_meta(
     subscriber_count_text: str = "",
     ai_provider: str = "gemini",
     ai_model: str = "",
+    photos_api_key: str = "",
+    photo_ai: dict | None = None,
+    site_pages: dict | None = None,
+    batch_key: str = "",
 ) -> tuple[str | None, str, str, dict]:
     ai_provider = (ai_provider or "gemini").strip().lower()
     if ai_provider not in AI_PROVIDERS:
         ai_provider = "gemini"
+    ref_data = _get_reference_site_cached(reference_url) if (reference_url or "").strip() else {}
     blueprint = _build_gemini_variation_blueprint(
         domain=domain,
         brand=brand,
@@ -12493,6 +12553,8 @@ def _generate_gemini_site_with_meta(
         custom_industry=custom_industry,
         custom_prompt=custom_prompt,
         regen_seed=regen_seed,
+        ref_corpus=ref_data.get("corpus", ""),
+        ref_data=ref_data,
     )
 
     api_key = _ai_provider_key(ai_provider, gemini_api_key)
@@ -12552,18 +12614,49 @@ def _generate_gemini_site_with_meta(
         )
 
     optional_modules_rule = (
-        f"9. Include ONLY these selected optional modules: {'; '.join(opt_features)}."
+        f"9. Include these selected optional modules: {'; '.join(opt_features)}. Add other modules only if the user's prompt asks for them."
         if opt_features
         else "9. Do NOT add newsletter signup boxes, cookie banners, FAQ sections, subscriber counts, or policy modals unless explicitly requested in the user prompt."
     )
     if not include_subscriber_count:
         optional_modules_rule += " Do NOT display any subscriber count or reader-count claim anywhere on the page."
 
-    photos_rule = (
-        "8. Include 1 or 2 crisp, domain-relevant inline <svg> illustrations/diagrams built cleanly inside CSS containers (do NOT use broken external image URLs)."
-        if include_photos
-        else "8. Do NOT include photos, <img> tags, or decorative <svg> illustrations unless explicitly requested in the user prompt."
-    )
+    ai_photos: list[dict] = []
+    if include_photos:
+        ai_photos, _ = _site_photos.pick_photos(
+            domain,
+            blueprint.get("resolved_industry") or "",
+            bucket=(blueprint.get("niche_seed") or {}).get("bucket", "business") if isinstance(blueprint.get("niche_seed"), dict) else "business",
+            sector_label=blueprint.get("sector_label") or "",
+            api_key=photos_api_key,
+            ai=photo_ai,
+            count=8,
+            batch_idx=batch_idx,
+            batch_key=batch_key,
+        )
+    if ai_photos:
+        photo_list = "; ".join(f"{p['url']} (shows: {p['alt'][:80]})" for p in ai_photos)
+        photos_rule = (
+            "8. Use these real photos for this business's vertical (and no other image URLs) with <img src=\"...\" alt=\"...\"> "
+            "or CSS background-image, e.g. in the hero, the about section and a small gallery, each with object-fit: cover: "
+            f"{photo_list}."
+        )
+    elif include_photos:
+        photos_rule = "8. Include 1 or 2 crisp, domain-relevant inline <svg> illustrations/diagrams built cleanly inside CSS containers (do NOT use broken external image URLs)."
+    else:
+        photos_rule = "8. Do NOT include photos, <img> tags, or decorative <svg> illustrations unless explicitly requested in the user prompt."
+
+    if site_pages is not None:
+        menu = [site_pages[k] or SITE_PAGE_DEFAULT_LABELS[k] for k in SITE_PAGE_KEYS if k in site_pages and k != "contact"]
+        left_out = [SITE_PAGE_DEFAULT_LABELS[k] for k in SITE_PAGE_KEYS if k not in site_pages]
+        nav_rule = (
+            "The header menu must have exactly these buttons, in this order, each linking to its own section on the page: "
+            + (", ".join(menu) or "(none)")
+            + (f"; plus a highlighted '{site_pages['contact'] or 'Contact'}' button linking to the contact section" if "contact" in site_pages else "")
+            + "." + (f" Do NOT include these sections or menu buttons: {', '.join(left_out)}." if left_out else "")
+        )
+    else:
+        nav_rule = ""
 
     niche_hint = ""
     if blueprint.get("sector_label"):
@@ -12574,44 +12667,102 @@ def _generate_gemini_site_with_meta(
         niche_hint += f"\n- Suggested Domain-Authentic Subject Pillars (adapt uniquely to {brand}): {sample_topics}"
 
     prompt_block = (
-        f"You are an expert web architect, brand strategist, and senior frontend engineer.\n"
-        f"Build a COMPLETE, realistic, publication-grade, single-file HTML5 website (compact semantic <style> + interactive <script>, under ~320 lines total) "
+        f"You are an elite creative director, brand strategist, and senior frontend engineer.\n"
+        f"Build a COMPLETE, agency-grade, modern, publication-quality, single-file HTML5 website (rich CSS with :root variables + polished interactive <script>, ~450-750 lines) "
         f"tailored specifically for the domain '{domain}' (Brand Name: '{brand}', Domain Keywords: '{blueprint['domain_hint_tokens']}').\n\n"
         f"BATCH UNIQUENESS MANDATE (CRITICAL):\n"
         f"- This site is item {blueprint['batch_position']} in a multi-domain deployment batch (variation seed: {regen_seed}).\n"
         f"- EVERY domain in the batch MUST look structurally, visually, and editorially like an unrelated company—NEVER reuse the same layout skeleton, header style, color theme, or section cadence.\n"
         f"- FORBIDDEN sibling styles: {blueprint.get('sibling_avoid', '')}. Follow ONLY your assigned Blueprint below.\n"
-        f"- Strictly FORBIDDEN generic AI phrases: 'Empowering your business', 'Unlock your potential', 'Next-gen solutions', 'Transform your workflow', 'Lorem ipsum', 'Acme'. Write realistic copy grounded in '{brand}' and '{blueprint.get('sector_label') or blueprint['resolved_industry']}'.\n\n"
+        f"- Strictly FORBIDDEN generic AI phrases: 'Empowering your business', 'Unlock your potential', 'Next-gen solutions', 'Transform your workflow', 'Lorem ipsum', 'Acme'. Write crisp, domain-authentic copy grounded in '{brand}' and '{blueprint.get('sector_label') or blueprint['resolved_industry']}'.\n\n"
         f"ASSIGNED ARCHITECTURAL & VISUAL BLUEPRINT (MANDATORY FOR {domain}):\n"
         f"- Website Archetype: {blueprint['type_label']} ({blueprint['resolved_type_key']})\n"
         f"- Industry / Focus: {blueprint['resolved_industry']}{niche_hint}\n"
         f"- MANDATORY Layout Architecture ({blueprint['layout_name']}): {blueprint['layout_desc']}\n"
         f"- Color System ({blueprint['palette_name']}): {blueprint['palette_spec']}\n"
-        f"- Typography Stack: Load a Google Font <link> matching {blueprint['font_stack']}\n"
+        f"- Typography Stack: Load a Google Font <link> matching {blueprint['font_stack']} and use fluid clamp() scale for headings.\n"
         f"- Reference Inspiration URL: {reference_url or 'None'}\n"
-        f"- User Custom Prompt: see the USER INSTRUCTIONS section at the end (it overrides this blueprint).\n\n"
-        f"STRICT TECHNICAL RULES:\n"
+        + (
+            f"REFERENCE WEBSITE BRIEF (extracted live from the Reference URL — adapt its visual rhythm, accent palette, navigation flow, and topic focus to '{brand}' ({domain}) WITHOUT copying '{ref_data.get('host') or reference_url}' brand names or verbatim copy):\n"
+            f"  * Reference Title: {ref_data.get('title') or ref_data.get('host') or reference_url}\n"
+            f"  * Reference Description: {ref_data.get('description') or 'N/A'}\n"
+            f"  * Reference Accent Color: {ref_data.get('accent_color') or 'Auto'}\n"
+            f"  * Reference Nav Links: {', '.join(ref_data.get('nav_items') or []) or 'N/A'}\n"
+            f"  * Reference Headings: {' | '.join((ref_data.get('headings') or [])[:6]) or 'N/A'}\n"
+            f"  * Reference CTA Style: {', '.join(ref_data.get('cta_labels') or []) or 'N/A'}\n"
+            f"  * Reference Copy Themes: {' | '.join((ref_data.get('snippets') or [])[:3]) or 'N/A'}\n"
+            if ref_data.get("ok")
+            else ""
+        )
+        + f"- User Custom Prompt: see the USER INSTRUCTIONS section at the end (it overrides this blueprint).\n\n"
+        f"STRICT TECHNICAL & VISUAL CRAFT RULES:\n"
         f"1. Output ONLY raw valid HTML starting with <!DOCTYPE html> and ending with </html>. Do NOT wrap in markdown code fences.\n"
         f"2. Implement authentic, domain-specific section headings, realistic offering names, real-world use cases, and crisp microcopy unique to '{brand}' ({domain}).\n"
-        f"3. Ensure high WCAG AA color contrast across all buttons, nav links, cards, and footers.\n"
+        f"3. Define clean CSS custom properties in :root, subtle card elevation/borders, crisp hover states, and high WCAG AA color contrast across all buttons, nav links, cards, and footers.\n"
         f"4. Use '{brand}' as the brand name and '{resolved_email}' for contact email.\n"
         f"5. {address_rule} Do NOT invent fake statistical claims or fabricated named customer quotes.\n"
-        f"6. Include responsive CSS for desktop, tablet, and mobile (working hamburger toggle on mobile), working JavaScript interactions (tabs/filters/FAQ/contact submission confirmation toast without page reload), semantic <title> and <meta name=\"description\">.\n"
-        f"7. {footer_rule}\n"
+        f"6. Include responsive CSS for desktop (1280px), tablet (768px), and mobile (390px) with a working mobile hamburger nav toggle, PLUS meaningful JavaScript interactivity (such as an interactive estimator/calculator, tab switcher, live filter pills, FAQ accordion, and contact form submission confirmation without page reload), semantic <title>, and <meta name=\"description\">.\n"
+        f"7. Build a clean multi-column footer (brand summary, quick navigation links, contact details) that obeys: {footer_rule}\n"
         f"{photos_rule}\n"
-        f"{optional_modules_rule}"
+        + (f"9. {nav_rule}\n" if nav_rule else "")
+        + f"{optional_modules_rule}"
     )
 
     user_instr = _expand_prompt_placeholders(custom_prompt, domain=domain, brand=brand).strip()
     if user_instr:
-        prompt_block += (
-            "\n\nUSER INSTRUCTIONS (HIGHEST PRIORITY — follow them exactly; where they conflict with the "
-            "blueprint, layout, colours, sections or copy rules above, the USER INSTRUCTIONS win):\n"
+        # The user wrote their own prompt: it is the design brief. The auto blueprint (layout, palette,
+        # archetype, sector) only fills gaps the prompt leaves open, so it never overrides what was asked.
+        ref_lines = ""
+        if ref_data.get("ok"):
+            ref_lines = (
+                f"- Reference website {ref_data.get('host') or reference_url}: title '{ref_data.get('title') or ''}', "
+                f"accent colour {ref_data.get('accent_color') or 'auto'}, nav: {', '.join(ref_data.get('nav_items') or []) or 'n/a'}, "
+                f"headings: {' | '.join((ref_data.get('headings') or [])[:6]) or 'n/a'}. Borrow its style and structure "
+                f"where the brief allows, never its brand name or verbatim copy.\n"
+            )
+        elif (reference_url or "").strip():
+            ref_lines = f"- Reference website: {reference_url}\n"
+        sample_topics_hint = (
+            "; ".join(s[0] for s in niche_seed["services"][:3])
+            if isinstance(niche_seed, dict) and niche_seed.get("services")
+            else ""
+        )
+        # Drop the blueprint's "BAN: ..." rules so a hint can never forbid something the brief asks for.
+        layout_hint = re.sub(r"\s*BAN:.*$", "", blueprint["layout_desc"], flags=re.S).strip()
+        prompt_block = (
+            "You are an expert web designer and senior frontend engineer.\n"
+            f"Build ONE complete single-file HTML5 website for the domain '{domain}' (brand name: '{brand}').\n\n"
+            "THE USER'S PROMPT BELOW IS THE DESIGN BRIEF. Follow it exactly: its layout, theme, colours, fonts, "
+            "sections, features, tone, content and length all win over everything else in this message.\n"
             f"<<<\n{user_instr[:6000]}\n>>>\n"
-            "If the user instructions ask you to research, identify, list or find things (for example the "
-            f"industry, niche, competitors or relevant websites for {domain}), do that thinking yourself and use "
-            "the results to shape the website's content and sections. Your answer must still be ONLY the "
-            "complete HTML page (from <!DOCTYPE html> to </html>) — no notes, lists or explanations outside it."
+            "If the brief asks you to research, identify, list or find things (for example the industry, niche, "
+            f"competitors or relevant websites for {domain}), do that thinking yourself and use the results in the "
+            "website's content.\n\n"
+            "FIXED FACTS (always keep these, whatever the brief says):\n"
+            f"- Brand name '{brand}', domain '{domain}', contact email '{resolved_email}'.\n"
+            f"- {address_rule}\n"
+            f"- Footer: {footer_rule}\n"
+            "- Do NOT invent statistics, awards, client logos or named customer quotes.\n"
+            f"- {optional_modules_rule[3:]}\n"
+            f"- {photos_rule[3:]}\n"
+            + (f"- {nav_rule}\n" if nav_rule else "")
+            + "\n"
+            "TECHNICAL RULES:\n"
+            "- Output ONLY raw HTML from <!DOCTYPE html> to </html>: no markdown fences, notes or explanations.\n"
+            "- Inline CSS and JS only; it must work responsively on desktop, tablet and mobile, with a working "
+            "mobile menu, a semantic <title> and <meta name=\"description\">, and readable WCAG AA contrast.\n"
+            "- Any form shows a confirmation without reloading the page.\n\n"
+            "DEFAULT HINTS (use ONLY for things the brief does not specify; ignore any hint the brief contradicts):\n"
+            f"- Business sector: {blueprint.get('sector_label') or blueprint['resolved_industry']}"
+            + (f" (possible services: {sample_topics_hint})" if sample_topics_hint else "")
+            + "\n"
+            f"- Website type: {blueprint['type_label']}\n"
+            f"- Layout idea ({blueprint['layout_name']}): {layout_hint}\n"
+            f"- Colours ({blueprint['palette_name']}): {blueprint['palette_spec']}\n"
+            f"- Fonts: Google Fonts matching {blueprint['font_stack']}\n"
+            f"{ref_lines}"
+            f"- This is site {blueprint['batch_position']} of a batch (seed {regen_seed}); where the brief leaves "
+            "room, make it look different from its siblings.\n"
         )
     else:
         prompt_block += (
@@ -12967,7 +13118,64 @@ async def gemini_status_handler(request: Request):
     }
 
 
-_S3_REF_SITE_CACHE: dict[str, dict] = {}
+_S3_REF_SITE_CACHE: dict[str, tuple[float, dict]] = {}
+_S3_REF_SITE_LOCK = threading.Lock()
+
+
+def _normalize_hex_color(raw: str) -> str:
+    s = (raw or "").strip()
+    if not re.match(r"^#[0-9a-fA-F]{3,6}$", s):
+        return ""
+    if len(s) == 4:
+        return "#" + "".join(c * 2 for c in s[1:]).lower()
+    return s.lower() if len(s) == 7 else ""
+
+
+def _derive_palette_from_hex(hex_color: str) -> dict | None:
+    hx = _normalize_hex_color(hex_color)
+    if not hx:
+        return None
+    r, g, b = int(hx[1:3], 16), int(hx[3:5], 16), int(hx[5:7], 16)
+    lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+    if lum > 0.88 or lum < 0.08:
+        return None
+    # Darken very bright accents slightly so white button labels keep strong contrast.
+    acc_scale = 0.72 if lum > 0.55 else 1.0
+    ar, ag, ab = int(r * acc_scale), int(g * acc_scale), int(b * acc_scale)
+    ir, ig, ib = int(r * 0.48), int(g * 0.48), int(b * 0.48)
+    mix = lambda ch, t: int(ch + (255 - ch) * t)
+    h = lambda c1, c2, c3: f"#{c1:02x}{c2:02x}{c3:02x}"
+    return {
+        "accent": h(ar, ag, ab),
+        "ink": h(ir, ig, ib),
+        "accent_soft": h(mix(r, 0.92), mix(g, 0.92), mix(b, 0.92)),
+        "border": h(mix(r, 0.68), mix(g, 0.68), mix(b, 0.68)),
+        "hero_bg": f"linear-gradient(135deg, {h(mix(r, 0.94), mix(g, 0.94), mix(b, 0.94))} 0%, {h(mix(r, 0.84), mix(g, 0.84), mix(b, 0.84))} 100%)",
+    }
+
+
+def _adapt_ref_text(text: str, ref_host: str, ref_title: str, target_brand: str, target_domain: str) -> str:
+    out = re.sub(r"\s+", " ", (text or "")).strip()
+    if not out:
+        return ""
+    clean_host = (ref_host or "").lower().removeprefix("www.")
+    if clean_host:
+        out = re.sub(rf"(?:https?://)?(?:www\.)?{re.escape(clean_host)}", target_domain, out, flags=re.I)
+    stem = clean_host.split(".")[0] if clean_host else ""
+    candidates: list[str] = []
+    if stem and len(stem) >= 4:
+        candidates.append(stem.replace("-", " ").replace("_", " "))
+        candidates.append(stem)
+        human_stem = _humanize_brand(clean_host)
+        if human_stem and len(human_stem) >= 4:
+            candidates.append(human_stem)
+    if ref_title:
+        t_part = re.split(r"\s*[|\-–—:]\s*", ref_title.strip())[0].strip()
+        if 3 <= len(t_part) <= 32 and len(t_part.split()) <= 3:
+            candidates.append(t_part)
+    for tok in sorted(set(c for c in candidates if c and len(c) >= 4), key=len, reverse=True):
+        out = re.sub(rf"\b{re.escape(tok)}\b", target_brand, out, flags=re.I)
+    return re.sub(r"\s+", " ", out).strip()
 
 
 def _scrape_reference_site(url: str) -> dict:
@@ -12975,26 +13183,161 @@ def _scrape_reference_site(url: str) -> dict:
     import ssl
     import urllib.request
 
-    if not url:
-        return {}
-    if not url.startswith(("http://", "https://")):
-        url = "https://" + url
-    try:
-        req = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36",
-                "Accept": "text/html,application/xhtml+xml",
-            },
-        )
-        with urllib.request.urlopen(req, timeout=12, context=ssl.create_default_context()) as resp:
-            raw_html = resp.read(350_000).decode("utf-8", errors="replace")
-    except Exception:
-        return {}
+    raw_url = (url or "").strip()
+    if not raw_url:
+        return {"ok": False, "url": "", "error": "Empty URL"}
+    if not raw_url.startswith(("http://", "https://")):
+        raw_url = "https://" + raw_url
+    parsed = urlparse(raw_url)
+    host = (parsed.netloc or "").strip()
+    if not host or "." not in host:
+        return {"ok": False, "url": raw_url, "host": host, "error": "Invalid reference URL"}
 
-    cleaned = re.sub(r"<(script|style|noscript)[^>]*>.*?</\1>", " ", raw_html, flags=re.I | re.S)
-    text_only = _html.unescape(re.sub(r"<[^>]+>", " ", cleaned)).lower()
-    return {"url": url, "corpus": text_only}
+    hdrs = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    raw_html = ""
+    fetch_err = ""
+    try:
+        resp = SHARED_HTTP.get(parsed.geturl(), timeout=12, headers=hdrs, allow_redirects=True)
+        if resp.ok and resp.text:
+            raw_html = resp.text[:450_000]
+        elif resp.status_code:
+            fetch_err = f"HTTP {resp.status_code}"
+    except Exception as exc:
+        fetch_err = str(exc)[:100]
+
+    if not raw_html:
+        try:
+            req = urllib.request.Request(parsed.geturl(), headers=hdrs)
+            with urllib.request.urlopen(req, timeout=12, context=ssl.create_default_context()) as resp:
+                raw_html = resp.read(450_000).decode("utf-8", errors="replace")
+        except Exception as exc:
+            if not fetch_err:
+                fetch_err = str(exc)[:100]
+
+    if not raw_html:
+        return {"ok": False, "url": parsed.geturl(), "host": host, "error": fetch_err or "Could not fetch reference URL"}
+
+    accent_color = ""
+    theme_m = re.search(
+        r'<meta[^>]+name=["\']theme-color["\'][^>]+content=["\'](#[0-9a-fA-F]{3,6})["\']',
+        raw_html,
+        flags=re.I,
+    )
+    if theme_m:
+        accent_color = _normalize_hex_color(theme_m.group(1))
+    if not accent_color:
+        skip_hex = {
+            "#ffffff", "#000000", "#f8fafc", "#f1f5f9", "#e2e8f0", "#cbd5e1",
+            "#94a3b8", "#64748b", "#475569", "#334155", "#1e293b", "#0f172a", "#111827",
+        }
+        for hx in re.findall(r"#([0-9a-fA-F]{6})\b", raw_html):
+            cand = f"#{hx.lower()}"
+            if cand in skip_hex:
+                continue
+            r_c, g_c, b_c = int(cand[1:3], 16), int(cand[3:5], 16), int(cand[5:7], 16)
+            if (max(r_c, g_c, b_c) - min(r_c, g_c, b_c)) >= 30 and _derive_palette_from_hex(cand):
+                accent_color = cand
+                break
+
+    def _clean_tag_text(s: str) -> str:
+        return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", _html.unescape(s or ""))).strip()
+
+    def _meta_content(attr_name: str, attr_val: str) -> str:
+        m = re.search(
+            rf'<meta[^>]+{attr_name}=["\']{re.escape(attr_val)}["\'][^>]+content=["\'](.*?)["\']',
+            raw_html,
+            flags=re.I | re.S,
+        ) or re.search(
+            rf'<meta[^>]+content=["\'](.*?)["\'][^>]+{attr_name}=["\']{re.escape(attr_val)}["\']',
+            raw_html,
+            flags=re.I | re.S,
+        )
+        return re.sub(r"\s+", " ", _html.unescape(m.group(1))).strip() if m else ""
+
+    stripped = re.sub(r"<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", raw_html, flags=re.I | re.S)
+    title = ""
+    title_m = re.search(r"<title[^>]*>(.*?)</title>", stripped, flags=re.I | re.S)
+    if title_m:
+        title = _clean_tag_text(title_m.group(1))[:140]
+    if not title:
+        title = _meta_content("property", "og:title")[:140]
+    description = (_meta_content("name", "description") or _meta_content("property", "og:description"))[:260]
+
+    nav_items: list[str] = []
+    nav_block = re.search(r"<(nav|header)[^>]*>(.*?)</\1>", stripped, flags=re.I | re.S)
+    if nav_block:
+        for link in re.findall(r"<a[^>]*>(.*?)</a>", nav_block.group(2), flags=re.I | re.S):
+            txt = _clean_tag_text(link)
+            if 2 <= len(txt) <= 24 and txt.lower() not in {"skip to content", "menu", "close"}:
+                if txt.lower() not in [x.lower() for x in nav_items]:
+                    nav_items.append(txt)
+            if len(nav_items) >= 5:
+                break
+
+    headings: list[str] = []
+    for h in re.findall(r"<h[1-3][^>]*>(.*?)</h[1-3]>", stripped, flags=re.I | re.S):
+        txt = _clean_tag_text(h)
+        if len(txt) >= 4 and txt.lower() not in [x.lower() for x in headings]:
+            headings.append(txt[:110])
+        if len(headings) >= 10:
+            break
+
+    snippets: list[str] = []
+    for p in re.findall(r"<p[^>]*>(.*?)</p>", stripped, flags=re.I | re.S):
+        txt = _clean_tag_text(p)
+        if len(txt) >= 28 and txt not in snippets:
+            snippets.append(txt[:220])
+        if len(snippets) >= 8:
+            break
+
+    cta_labels: list[str] = []
+    for btn_m in re.findall(r"<(?:a|button)[^>]*class=[\"'][^\"']*(?:btn|cta|button|primary)[^\"']*[\"'][^>]*>(.*?)</(?:a|button)>", stripped, flags=re.I | re.S):
+        txt = _clean_tag_text(btn_m)
+        if 3 <= len(txt) <= 28 and txt.lower() not in [x.lower() for x in cta_labels]:
+            cta_labels.append(txt)
+        if len(cta_labels) >= 4:
+            break
+
+    text_only = re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", stripped))).strip().lower()
+    corpus = " ".join(x for x in [title.lower(), description.lower(), " ".join(headings).lower(), text_only[:10000]] if x)[:12000]
+    ok = bool(title or headings or len(text_only) >= 40)
+    return {
+        "ok": ok,
+        "url": parsed.geturl(),
+        "host": host,
+        "title": title,
+        "description": description,
+        "accent_color": accent_color,
+        "nav_items": nav_items,
+        "headings": headings,
+        "snippets": snippets,
+        "cta_labels": cta_labels,
+        "corpus": corpus,
+        "error": "" if ok else "Page had no readable HTML content",
+    }
+
+
+def _get_reference_site_cached(url: str) -> dict:
+    key = (url or "").strip()
+    if not key:
+        return {}
+    now = time.time()
+    with _S3_REF_SITE_LOCK:
+        hit = _S3_REF_SITE_CACHE.get(key)
+        if hit and (now - hit[0]) < 1800:
+            return hit[1]
+    data = _scrape_reference_site(key)
+    if data.get("ok"):
+        with _S3_REF_SITE_LOCK:
+            if len(_S3_REF_SITE_CACHE) >= 100:
+                oldest = min(_S3_REF_SITE_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                _S3_REF_SITE_CACHE.pop(oldest, None)
+            _S3_REF_SITE_CACHE[key] = (now, data)
+    return data
 
 
 def _humanize_brand(domain: str) -> str:
@@ -13659,6 +14002,11 @@ def _build_domain_site_payload(
     include_photos: bool = False,
     include_subscriber_count: bool = False,
     subscriber_count_text: str = "",
+    batch_key: str = "",
+    regen_seed: int = 0,
+    photos_api_key: str = "",
+    photo_ai: dict | None = None,
+    site_pages: dict | None = None,
 ) -> dict:
     import html as _html
 
@@ -13679,11 +14027,7 @@ def _build_domain_site_payload(
         else all_types[(s1 + batch_idx) % len(all_types)]
     )
 
-    ref_data = {}
-    if reference_url:
-        if reference_url not in _S3_REF_SITE_CACHE:
-            _S3_REF_SITE_CACHE[reference_url] = _scrape_reference_site(reference_url)
-        ref_data = _S3_REF_SITE_CACHE[reference_url]
+    ref_data = _get_reference_site_cached(reference_url) if (reference_url or "").strip() else {}
 
     profile = _analyze_domain_profile(
         domain=domain,
@@ -13715,6 +14059,10 @@ def _build_domain_site_payload(
     if prompt_dir["color_key"]:
         acc, soft, brd, ink, hbg = prompt_dir["color_key"]
         pal.update({"accent": acc, "accent_soft": soft, "border": brd, "ink": ink, "hero_bg": hbg})
+    elif ref_data.get("ok") and ref_data.get("accent_color"):
+        ref_pal = _derive_palette_from_hex(ref_data["accent_color"])
+        if ref_pal:
+            pal.update(ref_pal)
 
     font_profiles = [
         ("Plus Jakarta Sans", "Plus+Jakarta+Sans:wght@400;500;600;700;800", "16px", "10px"),
@@ -13746,42 +14094,90 @@ def _build_domain_site_payload(
                 sw[_k] = niche_seed[_k]
         for _k in ("services_h", "process_h", "contact_h", "cta1"):
             sw[_k] = sw[_k].format(brand=brand, domain=domain, email=_resolve_domain_email(domain, email_from_name))
+    # The composer can hand back a shared dict: copy it so per-site changes never leak into later sites.
+    sw["nav"] = dict(sw["nav"])
     sector_label = profile.get("sector_label") or profile["industry"].replace("_", " ").title()
 
     def _fill(txt: str) -> str:
         return txt.format(brand=brand, domain=domain, email=resolved_email)
 
+    ref_ok = bool(ref_data.get("ok"))
+    ref_host = ref_data.get("host", "")
+    ref_title = ref_data.get("title", "")
+    # Reference copy (lead, service cards, CTA) is only borrowed when the reference site is in the same
+    # industry as this domain; otherwise the reference only inspires the colour palette.
+    ref_text_ok = False
+    if ref_ok and not prompt_dir["raw"]:
+        ref_industry = _analyze_domain_profile(
+            domain=ref_host or "reference.site",
+            industry="auto_content",
+            custom_industry="",
+            website_type=resolved_type_key,
+            custom_prompt="",
+            ref_corpus=ref_data.get("corpus", ""),
+            batch_idx=0,
+        ).get("industry")
+        ref_text_ok = ref_industry == profile["industry"]
+
+    def _adapt_all(items: list) -> list[str]:
+        out: list[str] = []
+        for raw in items or []:
+            txt = _adapt_ref_text(raw, ref_host, ref_title, brand, domain)
+            if txt and txt.lower() not in (x.lower() for x in out):
+                out.append(txt)
+        return out
+
+    ref_headings = _adapt_all(ref_data.get("headings")) if ref_text_ok else []
+    ref_snippets = _adapt_all(ref_data.get("snippets")) if ref_text_ok else []
+    ref_desc = _adapt_ref_text(ref_data.get("description") or "", ref_host, ref_title, brand, domain) if ref_text_ok else ""
+    if ref_text_ok and ref_data.get("cta_labels"):
+        sw["cta1"] = _adapt_ref_text(ref_data["cta_labels"][0], ref_host, ref_title, brand, domain)[:28]
+
     tag_text = sector_label.upper()
-    headline = (
-        prompt_dir["headline"]
-        if prompt_dir["headline"]
-        else _fill(niche_seed["headline"])
-    )
-    raw_lead = (
-        prompt_dir["lead"]
-        if prompt_dir["lead"]
-        else _fill(niche_seed["lead"])
-    )
+    # Headline and About copy stay per-domain (composer) so every site in a batch reads differently.
+    headline = prompt_dir["headline"] if prompt_dir["headline"] else _fill(niche_seed["headline"])
+    lead_from_snippet = False
+    if prompt_dir["lead"]:
+        raw_lead = prompt_dir["lead"]
+    elif ref_desc:
+        raw_lead = ref_desc
+    elif ref_snippets:
+        raw_lead = ref_snippets[0]
+        lead_from_snippet = True
+    else:
+        raw_lead = _fill(niche_seed["lead"])
+    # Snippets not already used as the lead go to the service cards (no repeated paragraphs on a page).
+    card_snippets = ref_snippets[1:] if lead_from_snippet else ref_snippets
     about_h = _fill(niche_seed["about_h"])
-    about_p1 = (
-        f"{brand} operates in {sector_label.lower()} shaped directly by your brief: {raw_lead}"
-        if (prompt_dir["raw"] and not prompt_dir.get("is_meta"))
-        else _fill(niche_seed["about_p1"])
-    )
+    about_p1 = _fill(niche_seed["about_p1"])
     about_p2 = _fill(niche_seed["about_p2"])
 
+    short_sector = sector_label.split("&")[0].strip()
     if prompt_dir["topics"]:
         chosen_services = [
             (
                 tp,
-                f"Focused capability for {brand} covering {tp.lower()}.",
-                [f"{brand} Standard", sector_label, f"Desk: {resolved_email}"],
+                f"Dedicated {tp.lower()} delivered by {brand} with clear scope, transparent milestones, and responsive support.",
+                [f"Tailored {tp[:22]}", f"{short_sector} Standards", "Direct Specialist Review"],
             )
             for tp in prompt_dir["topics"][:3]
         ]
         while len(chosen_services) < 3:
             sv = niche_seed["services"][len(chosen_services)]
             chosen_services.append((sv[0], _fill(sv[1]), [_fill(b) for b in sv[2]]))
+    elif ref_text_ok and len(ref_headings) >= 2:
+        chosen_services = []
+        card_heads = [h for h in ref_headings[1:8] if 4 <= len(h) <= 68]
+        bullet_bank = [
+            ["Clear side-by-side options", "Transparent milestone timeline", f"Guided by {brand}"],
+            [f"Tailored {short_sector.lower()} fit", "Fast initial evaluation", "Dedicated specialist desk"],
+            ["Zero hidden commitments", "Structured onboarding", f"Direct contact: {resolved_email}"],
+        ]
+        for i in range(3):
+            sv = niche_seed["services"][i]
+            c_title = card_heads[i][:56] if i < len(card_heads) else sv[0]
+            c_desc = card_snippets[i][:190] if i < len(card_snippets) else _fill(sv[1])
+            chosen_services.append((c_title, c_desc, bullet_bank[i]))
     else:
         chosen_services = [(sv[0], _fill(sv[1]), [_fill(b) for b in sv[2]]) for sv in niche_seed["services"][:3]]
 
@@ -13830,238 +14226,166 @@ def _build_domain_site_payload(
         f'<div style="font-weight:400;color:#475569;">{safe_email}{f" • {safe_address}" if safe_address else ""}</div>'
     )
 
-    if template_id == 0:
-        hero_html = f"""
-            <section id="home" class="hero-soft-split">
-              <div class="container grid-hero">
-                <div>
-                  <span class="chip-tint">{_html.escape(tag_text)}</span>
-                  <h1>{safe_headline}</h1>
-                  <p class="hero-p-dark">{subhead}</p>
-                  <div class="btn-row">
-                    <a href="#contact" class="btn-solid">{_html.escape(sw["cta1"]) if sw["cta1"] else "Connect with " + safe_brand + ""}</a>
-                    <a href="#services" class="btn-outline">{_html.escape(sw["cta2"]) if sw["cta2"] else "Capabilities"}</a>
-                  </div>
-                </div>
-                <div class="light-frame">
-                  <div class="gc-head-light"><span>{safe_brand} • {_html.escape(sector_label)}</span><span class="live-pill">Active</span></div>
-                  <svg viewBox="0 0 420 210" width="100%" xmlns="http://www.w3.org/2000/svg">
-                    <rect width="420" height="210" rx="10" fill="#f8fafc"/>
-                    <rect x="16" y="16" width="186" height="64" rx="8" fill="#ffffff" stroke="{pal["border"]}"/>
-                    <text x="28" y="38" fill="#64748b" font-size="11" font-family="sans-serif">{_html.escape(stats_pair[0][1])}</text>
-                    <text x="28" y="64" fill="{pal["ink"]}" font-size="16" font-weight="bold" font-family="sans-serif">{_html.escape(stats_pair[0][0])}</text>
-                    <rect x="216" y="16" width="188" height="64" rx="8" fill="#ffffff" stroke="{pal["border"]}"/>
-                    <text x="228" y="38" fill="#64748b" font-size="11" font-family="sans-serif">{_html.escape(stats_pair[1][1])}</text>
-                    <text x="228" y="64" fill="{pal["accent"]}" font-size="16" font-weight="bold" font-family="sans-serif">{_html.escape(stats_pair[1][0])}</text>
-                    <path d="M24,178 Q95,165 155,148 T285,118 T396,94 L396,190 L24,190 Z" fill="{pal["accent"]}" opacity="0.16"/>
-                    <path d="M24,178 Q95,165 155,148 T285,118 T396,94" fill="none" stroke="{pal["accent"]}" stroke-width="3" stroke-linecap="round"/>
-                    <circle cx="285" cy="118" r="4.5" fill="{pal["ink"]}"/><circle cx="396" cy="94" r="5" fill="{pal["accent"]}"/>
-                  </svg>
-                </div>
-              </div>
-            </section>"""
-    elif template_id == 1:
-        hero_html = f"""
-            <section id="home" class="hero-obsidian">
-              <div class="container grid-hero-alt">
-                <div class="bento-showcase">
-                  <div class="bento-top">
-                    <div class="b-tile light-card"><small>{_html.escape(stats_pair[0][1])}</small><strong>{_html.escape(stats_pair[0][0])}</strong></div>
-                    <div class="b-tile accent"><small>{_html.escape(stats_pair[1][1])}</small><strong>{_html.escape(stats_pair[1][0])}</strong></div>
-                  </div>
-                  <div class="bento-bottom">
-                    <div class="b-label">{_html.escape(sector_label)}</div>
-                    <div class="b-pills">
-                      <span>• {_html.escape(chosen_services[0][0])}</span>
-                      <span>• {_html.escape(chosen_services[1][0])}</span>
-                      <span>• {_html.escape(chosen_services[2][0])}</span>
+    if profile["industry"] == "finance":
+        interactive_widget_html = f"""
+                <div class="light-frame interactive-widget" id="occWidget">
+                  <div class="gc-head-light"><span>{safe_brand} &bull; Interactive Estimator</span><span class="live-pill">Live Estimate</span></div>
+                  <div class="iw-body">
+                    <div class="iw-row">
+                      <div class="iw-lbl"><span>Requested Amount</span><strong id="iwAmtOut">$75,000</strong></div>
+                      <input type="range" id="iwAmt" min="10000" max="500000" step="5000" value="75000" oninput="occCalcUpdate()" />
+                    </div>
+                    <div class="iw-row">
+                      <div class="iw-lbl"><span>Preferred Term</span><strong id="iwTermOut">36 months</strong></div>
+                      <div class="iw-pills" id="iwTermPills">
+                        <button type="button" class="iw-pill" onclick="occSetTerm(12,this)">12 mo</button>
+                        <button type="button" class="iw-pill" onclick="occSetTerm(24,this)">24 mo</button>
+                        <button type="button" class="iw-pill active" onclick="occSetTerm(36,this)">36 mo</button>
+                        <button type="button" class="iw-pill" onclick="occSetTerm(60,this)">60 mo</button>
+                      </div>
+                    </div>
+                    <div class="iw-result">
+                      <div><small>Estimated Monthly Range</small><strong id="iwEstOut">$2,340 – $2,520 / mo</strong></div>
+                      <button type="button" class="iw-apply" onclick="occApplyEstimate()">Apply with {safe_brand} &rarr;</button>
                     </div>
                   </div>
-                </div>
-                <div>
-                  <span class="chip-dark">{_html.escape(tag_text)}</span>
-                  <h1 class="h1-white">{safe_headline}</h1>
-                  <p class="hero-p-light">{subhead}</p>
-                  <div class="btn-row">
-                    <a href="#contact" class="btn-solid">{_html.escape(sw["cta1"]) if sw["cta1"] else "Request Brief"}</a>
-                    <a href="#process" class="btn-outline-dark">{_html.escape(sw["cta2"]) if sw["cta2"] else "Methodology"}</a>
+                </div>"""
+        interactive_js = """
+    var occTerm = 36;
+    function occSetTerm(m, btn) {
+      occTerm = m;
+      document.querySelectorAll('#iwTermPills .iw-pill').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      occCalcUpdate();
+    }
+    function occCalcUpdate() {
+      var amt = Number(document.getElementById('iwAmt')?.value || 75000);
+      document.getElementById('iwAmtOut').textContent = '$' + amt.toLocaleString();
+      document.getElementById('iwTermOut').textContent = occTerm + ' months';
+      var low = Math.round((amt * 1.075) / occTerm);
+      var high = Math.round((amt * 1.14) / occTerm);
+      document.getElementById('iwEstOut').textContent = '$' + low.toLocaleString() + ' – $' + high.toLocaleString() + ' / mo';
+    }
+    function occApplyEstimate() {
+      var amt = Number(document.getElementById('iwAmt')?.value || 75000);
+      var subj = document.getElementById('contactSubject');
+      if (subj) subj.value = 'Estimate Inquiry: $' + amt.toLocaleString() + ' over ' + occTerm + ' months';
+      document.getElementById('contact')?.scrollIntoView({ behavior: 'smooth' });
+    }"""
+    elif profile["bucket"] == "saas" or profile["industry"] == "technology_saas":
+        interactive_widget_html = f"""
+                <div class="light-frame interactive-widget" id="occWidget">
+                  <div class="gc-head-light"><span>{safe_brand} &bull; Capacity Planner</span><span class="live-pill">Interactive</span></div>
+                  <div class="iw-body">
+                    <div class="iw-row">
+                      <div class="iw-lbl"><span>Active Team Seats</span><strong id="iwAmtOut">25 seats</strong></div>
+                      <input type="range" id="iwAmt" min="5" max="250" step="5" value="25" oninput="occCalcUpdate()" />
+                    </div>
+                    <div class="iw-row">
+                      <div class="iw-lbl"><span>Deployment Tier</span><strong id="iwTermOut">Growth</strong></div>
+                      <div class="iw-pills" id="iwTermPills">
+                        <button type="button" class="iw-pill" onclick="occSetTier('Starter',12,this)">Starter</button>
+                        <button type="button" class="iw-pill active" onclick="occSetTier('Growth',18,this)">Growth</button>
+                        <button type="button" class="iw-pill" onclick="occSetTier('Scale',26,this)">Scale</button>
+                      </div>
+                    </div>
+                    <div class="iw-result">
+                      <div><small>Estimated Workspace Allocation</small><strong id="iwEstOut">$450 / mo</strong></div>
+                      <button type="button" class="iw-apply" onclick="occApplyEstimate()">Request Pilot &rarr;</button>
+                    </div>
                   </div>
-                </div>
-              </div>
-            </section>"""
-    elif template_id == 2:
-        hero_html = f"""
-            <section id="home" class="hero-banner-light">
-              <div class="container banner-inner">
-                <span class="chip-tint">{_html.escape(tag_text)}</span>
-                <h1>{safe_headline}</h1>
-                <p class="hero-p-dark">{subhead}</p>
-                <div class="btn-row center">
-                  <a href="#contact" class="btn-solid">{_html.escape(sw["cta1"]) if sw["cta1"] else "Speak with " + safe_brand + ""}</a>
-                  <a href="#services" class="btn-outline">{_html.escape(sw["cta2"]) if sw["cta2"] else "Explore Practice"}</a>
-                </div>
-              </div>
-            </section>"""
-    elif template_id == 3:
-        hero_html = f"""
-            <section id="home" class="hero-asymmetric">
-              <div class="container grid-hero">
-                <div>
-                  <span class="chip-tint">{_html.escape(tag_text)}</span>
-                  <h1>{safe_headline}</h1>
-                  <p class="hero-p-dark">{subhead}</p>
-                  <div class="btn-row">
-                    <a href="#contact" class="btn-solid">{_html.escape(sw["cta1"]) if sw["cta1"] else "Start Inquiry"}</a>
-                    <a href="#about" class="btn-outline">{_html.escape(sw["cta2"]) if sw["cta2"] else "Studio Profile"}</a>
+                </div>"""
+        interactive_js = """
+    var occTier = 'Growth', occRate = 18;
+    function occSetTier(name, rate, btn) {
+      occTier = name; occRate = rate;
+      document.querySelectorAll('#iwTermPills .iw-pill').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      occCalcUpdate();
+    }
+    function occCalcUpdate() {
+      var seats = Number(document.getElementById('iwAmt')?.value || 25);
+      document.getElementById('iwAmtOut').textContent = seats + ' seats';
+      document.getElementById('iwTermOut').textContent = occTier;
+      document.getElementById('iwEstOut').textContent = '$' + (seats * occRate).toLocaleString() + ' / mo';
+    }
+    function occApplyEstimate() {
+      var seats = Number(document.getElementById('iwAmt')?.value || 25);
+      var subj = document.getElementById('contactSubject');
+      if (subj) subj.value = occTier + ' Pilot Request (' + seats + ' seats)';
+      document.getElementById('contact')?.scrollIntoView({ behavior: 'smooth' });
+    }"""
+    else:
+        interactive_widget_html = f"""
+                <div class="light-frame interactive-widget" id="occWidget">
+                  <div class="gc-head-light"><span>{safe_brand} &bull; Scope Explorer</span><span class="live-pill">Interactive</span></div>
+                  <div class="iw-body">
+                    <div class="iw-pills" id="iwScopeTabs">
+                      <button type="button" class="iw-pill active" onclick="occPickScope(0,this)">{_html.escape(chosen_services[0][0])}</button>
+                      <button type="button" class="iw-pill" onclick="occPickScope(1,this)">{_html.escape(chosen_services[1][0])}</button>
+                      <button type="button" class="iw-pill" onclick="occPickScope(2,this)">{_html.escape(chosen_services[2][0])}</button>
+                    </div>
+                    <div class="iw-panel" id="iwScopePanel">
+                      <strong id="iwScopeTitle">{_html.escape(chosen_services[0][0])}</strong>
+                      <div class="iw-tags" id="iwScopeTags">{"".join(f"<span>{_html.escape(b)}</span>" for b in chosen_services[0][2])}</div>
+                    </div>
+                    <div class="iw-result">
+                      <div><small>Selected Focus Area</small><strong id="iwScopePick">{_html.escape(chosen_services[0][0][:24])}</strong></div>
+                      <button type="button" class="iw-apply" onclick="occApplyScope()">Inquire Now &rarr;</button>
+                    </div>
                   </div>
-                </div>
-                <div class="exec-panel-light">
-                  <div class="ep-tag-light">{_html.escape(sector_label.upper())}</div>
-                  <h3>{_html.escape(sw["services_h"])}</h3>
-                  <ul class="ep-list-light">
-                    <li><strong>01.</strong> {_html.escape(chosen_services[0][0])}</li>
-                    <li><strong>02.</strong> {_html.escape(chosen_services[1][0])}</li>
-                    <li><strong>03.</strong> {_html.escape(chosen_services[2][0])}</li>
-                  </ul>
-                  <div class="ep-foot-light">Direct Desk: {safe_email}</div>
-                </div>
-              </div>
-            </section>"""
-    else:
-        hero_html = f"""
-            <section id="home" class="hero-broadsheet">
-              <div class="container">
-                <div class="bs-eyebrow">{_html.escape(tag_text)} • {_html.escape(domain.upper())}</div>
-                <h1 class="h1-serif">{safe_headline}</h1>
-                <p class="hero-p-dark" style="max-width:700px;">{subhead}</p>
-                <div class="bs-rule-grid">
-                  <div><strong>01 / Primary Focus</strong><span>{_html.escape(chosen_services[0][0])}</span></div>
-                  <div><strong>02 / Specialization</strong><span>{_html.escape(chosen_services[1][0])}</span></div>
-                  <div><strong>03 / Direct Contact</strong><span>{safe_email}</span></div>
-                </div>
-              </div>
-            </section>"""
+                </div>"""
+        scope_json = json.dumps([{"t": s[0], "b": s[2]} for s in chosen_services]).replace("</", "<\\/")
+        interactive_js = f"""
+    var occScopes = {scope_json};
+    var occActiveScope = 0;
+    function occPickScope(i, btn) {{
+      occActiveScope = i;
+      var s = occScopes[i] || occScopes[0];
+      document.querySelectorAll('#iwScopeTabs .iw-pill').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      document.getElementById('iwScopeTitle').textContent = s.t;
+      document.getElementById('iwScopePick').textContent = s.t.slice(0, 26);
+      document.getElementById('iwScopeTags').innerHTML = (s.b || []).map(function(x){{ var sp=document.createElement('span'); sp.textContent=x; return sp.outerHTML; }}).join('');
+    }}
+    function occApplyScope() {{
+      var s = occScopes[occActiveScope] || occScopes[0];
+      var subj = document.getElementById('contactSubject');
+      if (subj) subj.value = 'Inquiry: ' + s.t;
+      document.getElementById('contact')?.scrollIntoView({{ behavior: 'smooth' }});
+    }}"""
 
-    stats_cards = "\n".join(
-        f"""<div class="m-card"><div class="m-val">{_html.escape(val)}</div><div class="m-lbl">{_html.escape(lbl)}</div></div>"""
-        for val, lbl in stats_pair
+    # ---- Design: every site gets its own layout, colours, fonts and shapes (see site_designer.py).
+    hero_override = {0: "split", 1: "bento", 2: "centered", 3: "asym"}.get(prompt_dir["template_override"])
+    design = _site_designer.pick_design(
+        domain=domain,
+        industry=profile["industry"],
+        batch_idx=batch_idx,
+        batch_key=batch_key,
+        regen_seed=regen_seed,
+        hero_override=hero_override,
+        color_override=prompt_dir["color_key"],
     )
+    pal = design["pal"]
+    card_r, _, btn_r = design["radius"][1], None, design["radius"][2]
+    font_name, font_query = design["font"][1], design["font"][4] or design["font"][3]
 
-    svc_mode = (s3 + batch_idx) % 3
-    if svc_mode == 0:
-        services_block = f"""
-            <div class="cards-3">
-              {"".join(f'''<div class="feature-card">
-                <div class="fc-top"><span class="fc-idx">0{i+1}</span><span class="fc-tag">{_html.escape(sector_label.split("&")[0].strip())}</span></div>
-                <h3>{_html.escape(chosen_services[i][0])}</h3>
-                <p>{_html.escape(chosen_services[i][1])}</p>
-                <ul class="fc-bullets">{"".join(f"<li>• {_html.escape(b)}</li>" for b in chosen_services[i][2])}</ul>
-                <a href="#contact" class="fc-link">Inquire →</a>
-              </div>''' for i in range(3))}
-            </div>"""
-    elif svc_mode == 1:
-        services_block = f"""
-            <div class="zigzag-list">
-              {"".join(f'''<div class="zz-row">
-                <div class="zz-content">
-                  <span class="fc-idx">0{i+1}</span>
-                  <h3>{_html.escape(chosen_services[i][0])}</h3>
-                  <p>{_html.escape(chosen_services[i][1])}</p>
-                  <a href="#contact" class="fc-link">Request Specs →</a>
-                </div>
-                <div class="zz-box">
-                  <div class="zz-box-head">Scope &amp; Deliverables</div>
-                  <ul class="fc-bullets">{"".join(f"<li>• {_html.escape(b)}</li>" for b in chosen_services[i][2])}</ul>
-                </div>
-              </div>''' for i in range(3))}
-            </div>"""
-    else:
-        services_block = f"""
-            <div class="matrix-grid">
-              {"".join(f'''<div class="matrix-row">
-                <div class="mx-left"><span class="fc-idx">0{i+1}</span><h3>{_html.escape(chosen_services[i][0])}</h3></div>
-                <div class="mx-mid"><p>{_html.escape(chosen_services[i][1])}</p></div>
-                <div class="mx-right"><ul class="fc-bullets" style="margin:0;">{"".join(f"<li>• {_html.escape(b)}</li>" for b in chosen_services[i][2])}</ul></div>
-              </div>''' for i in range(3))}
-            </div>"""
-
-    steps_block = "\n".join(
-        f"""<div class="step-card"><div class="st-head">{_html.escape(st[0])}</div><p>{_html.escape(st[1])}</p></div>"""
-        for st in steps_list
-    )
-
-    faqs_block = "\n".join(
-        f"""<details class="faq-item" {"open" if i == 0 else ""}>
-              <summary>{_html.escape(q)}</summary>
-              <p>{_html.escape(a)}</p>
-            </details>"""
-        for i, (q, a) in enumerate(chosen_faqs)
-    )
-
-    sec_about = f"""
-        <section id="about" class="sec">
-          <div class="container">
-            <div class="sec-head">
-              <span class="kicker">{_html.escape(sw["about_k"])}</span>
-              <h2>{_html.escape(about_h)}</h2>
-            </div>
-            <div class="about-split">
-              <p>{_html.escape(about_p1)}</p>
-              <p>{_html.escape(about_p2)}</p>
-            </div>
-          </div>
-        </section>"""
-
-    sec_services = f"""
-        <section id="services" class="sec sec-tint">
-          <div class="container">
-            <div class="sec-head">
-              <span class="kicker">{_html.escape(sw["services_k"] or sector_label)}</span>
-              <h2>{_html.escape(sw["services_h"])}</h2>
-            </div>
-            {services_block}
-          </div>
-        </section>"""
-
-    sec_process = f"""
-        <section id="process" class="sec">
-          <div class="container">
-            <div class="sec-head">
-              <span class="kicker">{_html.escape(sw["process_k"])}</span>
-              <h2>{_html.escape(sw["process_h"])}</h2>
-            </div>
-            <div class="steps-4">
-              {steps_block}
-            </div>
-          </div>
-        </section>"""
-
-    sec_faq = f"""
-        <section id="faq" class="sec sec-tint">
-          <div class="container">
-            <div class="sec-head">
-              <span class="kicker">{_html.escape(sw["faq_k"])}</span>
-              <h2>{_html.escape(sw["faq_h"])}</h2>
-            </div>
-            <div class="faq-wrap">
-              {faqs_block}
-            </div>
-          </div>
-        </section>"""
-
-    ordered_sections = [sec_about, sec_services, sec_process]
-    if sw["section_order"]:
-        ordered_sections = [ordered_sections[i] for i in sw["section_order"]]
-    else:
-        rot = (s7 + batch_idx) % len(ordered_sections)
-        ordered_sections = ordered_sections[rot:] + ordered_sections[:rot]
-    if include_faq or "faq" in prompt_dir["raw"].lower():
-        ordered_sections.append(sec_faq)
-    middle_html = "".join(ordered_sections)
-
-    faq_nav_link = '<a href="#faq">FAQ</a>' if (include_faq or "faq" in prompt_dir["raw"].lower()) else ""
-
-    context_images_html = _build_context_images_html(
+    # ---- Real vertical photos (optional): Pexels with a key, Openverse without one.
+    photos: list[dict] = []
+    photo_note = ""
+    if include_photos:
+        photos, photo_note = _site_photos.pick_photos(
+            domain,
+            profile["industry"],
+            bucket=profile["bucket"],
+            sector_label=sector_label,
+            api_key=photos_api_key,
+            ai=photo_ai,
+            count=8,
+            batch_idx=batch_idx,
+            batch_key=batch_key,
+        )
+    illustrations_html = "" if photos else _build_context_images_html(
         domain=domain,
         brand=brand,
         bucket=profile["bucket"],
@@ -14095,263 +14419,47 @@ def _build_domain_site_payload(
         subscriber_count_label=sub_count_label,
     )
 
-    body_bg = "#faf8f5" if template_id == 4 else "#ffffff"
-    metrics_section_html = (
-        ""
-        if template_id == 4
-        else f"""
-  <div class="metrics-wrap">
-    <div class="container metrics-grid">
-      {stats_cards}
-    </div>
-  </div>"""
-    )
-
-    if template_id == 4:
-        nav_markup = f"""
-  <div class="rail-shell">
-    <aside class="rail-aside">
-      <a href="#home" class="brand" style="margin-bottom:28px;"><span class="brand-icon">{_html.escape(brand[0].upper())}</span><span>{safe_brand}</span></a>
-      <div class="rail-meta">{_html.escape(sector_label)}</div>
-      <nav class="rail-nav">
-        <a href="#home">Overview</a>
-        <a href="#about">{_html.escape(sw["nav"]["about"])}</a>
-        <a href="#services">{_html.escape(sw["nav"]["services"])}</a>
-        <a href="#process">{_html.escape(sw["nav"]["process"])}</a>
-        {faq_nav_link}
-        <a href="#contact" class="nav-cta">{_html.escape(sw["nav"]["contact"])}</a>
-      </nav>
-      <div class="rail-foot">{safe_domain}</div>
-    </aside>
-    <div class="rail-main">"""
-        nav_close_markup = """
-    </div>
-  </div>"""
-    else:
-        nav_markup = f"""
-  <header>
-    <div class="container nav-bar">
-      <a href="#home" class="brand"><span class="brand-icon">{_html.escape(brand[0].upper())}</span>{safe_brand}</a>
-      <nav>
-        <a href="#home">Home</a>
-        <a href="#about">{_html.escape(sw["nav"]["about"])}</a>
-        <a href="#services">{_html.escape(sw["nav"]["services"])}</a>
-        <a href="#process">{_html.escape(sw["nav"]["process"])}</a>
-        {faq_nav_link}
-        <a href="#contact" class="nav-cta">{_html.escape(sw["nav"]["contact"])}</a>
-      </nav>
-    </div>
-  </header>"""
-        nav_close_markup = ""
-
-    html_doc = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="{safe_brand} — {subhead}" />
-  <title>{safe_brand} | {safe_headline}</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family={font_query}&display=swap" rel="stylesheet" />
-  <style>
-    * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-    html {{ scroll-behavior: smooth; }}
-    body {{ font-family: '{font_name}', -apple-system, BlinkMacSystemFont, sans-serif; color: #1e293b; background: {body_bg}; line-height: 1.65; }}
-    .container {{ max-width: 1140px; margin: 0 auto; padding: 0 24px; }}
-
-    header {{ background: rgba(255,255,255,0.96); backdrop-filter: blur(8px); border-bottom: 1px solid #e2e8f0; position: sticky; top: 0; z-index: 50; }}
-    .nav-bar {{ display: flex; justify-content: space-between; align-items: center; height: 74px; }}
-    .brand {{ display: flex; align-items: center; gap: 11px; font-size: 1.2rem; font-weight: 800; color: {pal["ink"]}; text-decoration: none; letter-spacing: -0.02em; }}
-    .brand-icon {{ width: 34px; height: 34px; border-radius: {btn_r}; background: {pal["accent"]}; color: #fff; display: inline-flex; align-items: center; justify-content: center; font-weight: 800; font-size: 0.95rem; flex-shrink: 0; }}
-    nav {{ display: flex; align-items: center; gap: 22px; }}
-    nav a {{ color: #334155; text-decoration: none; font-size: 0.92rem; font-weight: 600; }}
-    nav a:hover {{ color: {pal["accent"]}; }}
-    .nav-cta {{ background: {pal["accent"]}; color: #ffffff !important; padding: 9px 18px; border-radius: {btn_r}; font-weight: 700; text-align: center; }}
-
-    .rail-shell {{ display: grid; grid-template-columns: 260px 1fr; min-height: 100vh; }}
-    .rail-aside {{ background: #ffffff; border-right: 1px solid #e5e7eb; padding: 32px 24px; position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; }}
-    .rail-meta {{ font-size: 0.72rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: {pal["accent"]}; margin-bottom: 18px; }}
-    .rail-nav {{ display: flex; flex-direction: column; gap: 12px; flex: 1; }}
-    .rail-foot {{ font-size: 0.76rem; color: #64748b; border-top: 1px solid #e5e7eb; padding-top: 14px; }}
-    @media (max-width: 900px) {{
-      .rail-shell {{ grid-template-columns: 1fr; }}
-      .rail-aside {{ position: static; height: auto; border-right: none; border-bottom: 1px solid #e5e7eb; }}
-      .rail-nav {{ flex-direction: row; flex-wrap: wrap; }}
-    }}
-
-    .hero-soft-split {{ background: {pal["hero_bg"]}; border-bottom: 1px solid {pal["border"]}; padding: 84px 0; }}
-    .hero-obsidian {{ background: linear-gradient(135deg, #0b1120 0%, #1e293b 100%); color: #f8fafc; border-bottom: 3px solid {pal["accent"]}; padding: 84px 0; }}
-    .hero-banner-light {{ background: {pal["hero_bg"]}; border-bottom: 1px solid {pal["border"]}; padding: 92px 0 112px; text-align: center; }}
-    .hero-asymmetric {{ background: linear-gradient(180deg, #ffffff 0%, {pal["accent_soft"]} 100%); border-bottom: 1px solid {pal["border"]}; padding: 84px 0; }}
-    .hero-broadsheet {{ background: #faf8f5; border-bottom: 2px solid #1c1917; padding: 72px 0 56px; }}
-    .bs-eyebrow {{ font-size: 0.74rem; font-weight: 800; letter-spacing: 0.14em; color: {pal["accent"]}; margin-bottom: 14px; }}
-    .h1-serif {{ font-family: Georgia, 'Times New Roman', serif; font-size: 2.8rem; font-weight: 700; color: #1c1917; line-height: 1.12; margin-bottom: 18px; }}
-    .bs-rule-grid {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; border-top: 1px solid #d6d3d1; padding-top: 22px; margin-top: 28px; }}
-    .bs-rule-grid div {{ display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; }}
-    .bs-rule-grid strong {{ font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: {pal["accent"]}; }}
-    @media (max-width: 760px) {{ .bs-rule-grid {{ grid-template-columns: 1fr; }} }}
-
-    .grid-hero {{ display: grid; grid-template-columns: 1.15fr 0.95fr; gap: 46px; align-items: center; }}
-    .grid-hero-alt {{ display: grid; grid-template-columns: 0.95fr 1.15fr; gap: 46px; align-items: center; }}
-    .banner-inner {{ max-width: 820px; margin: 0 auto; }}
-    @media (max-width: 900px) {{ .grid-hero, .grid-hero-alt {{ grid-template-columns: 1fr; }} nav {{ gap: 12px; font-size: 0.85rem; }} }}
-
-    .chip-tint {{ display: inline-block; font-size: 0.74rem; font-weight: 800; letter-spacing: 0.08em; color: {pal["accent"]}; background: #ffffff; border: 1px solid {pal["border"]}; padding: 6px 14px; border-radius: 999px; margin-bottom: 18px; }}
-    .chip-dark {{ display: inline-block; font-size: 0.74rem; font-weight: 800; letter-spacing: 0.08em; color: #fbbf24; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.22); padding: 6px 14px; border-radius: 999px; margin-bottom: 18px; }}
-    h1 {{ font-size: 2.55rem; font-weight: 800; line-height: 1.14; letter-spacing: -0.025em; margin-bottom: 18px; color: {pal["ink"]}; }}
-    .h1-white {{ color: #ffffff; }}
-    .hero-p-dark {{ font-size: 1.06rem; color: #475569; margin-bottom: 30px; }}
-    .hero-p-light {{ font-size: 1.06rem; color: #cbd5e1; margin-bottom: 30px; }}
-
-    .btn-row {{ display: flex; flex-wrap: wrap; gap: 14px; }}
-    .btn-row.center {{ justify-content: center; }}
-    .btn-solid {{ background: {pal["accent"]}; color: #ffffff; padding: 13px 26px; border-radius: {btn_r}; font-weight: 700; font-size: 0.95rem; text-decoration: none; }}
-    .btn-outline {{ background: #ffffff; border: 1px solid #cbd5e1; color: #0f172a; padding: 13px 24px; border-radius: {btn_r}; font-weight: 600; font-size: 0.95rem; text-decoration: none; }}
-    .btn-outline-dark {{ background: transparent; border: 1px solid rgba(255,255,255,0.35); color: #ffffff; padding: 13px 24px; border-radius: {btn_r}; font-weight: 600; font-size: 0.95rem; text-decoration: none; }}
-
-    .light-frame {{ background: #ffffff; border: 1px solid {pal["border"]}; border-radius: {card_r}; padding: 18px; box-shadow: 0 20px 40px -16px rgba(15,23,42,0.10); }}
-    .gc-head-light {{ display: flex; justify-content: space-between; align-items: center; color: {pal["ink"]}; font-size: 0.8rem; font-weight: 700; margin-bottom: 12px; }}
-    .live-pill {{ background: {pal["accent_soft"]}; color: {pal["accent"]}; border: 1px solid {pal["border"]}; padding: 2px 9px; border-radius: 999px; font-size: 0.72rem; }}
-
-    .bento-showcase {{ display: flex; flex-direction: column; gap: 16px; }}
-    .bento-top {{ display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }}
-    .b-tile {{ border-radius: {card_r}; padding: 22px; display: flex; flex-direction: column; gap: 6px; }}
-    .b-tile.light-card {{ background: rgba(255,255,255,0.08); color: #f8fafc; border: 1px solid rgba(255,255,255,0.16); }}
-    .b-tile.accent {{ background: {pal["accent"]}; color: #fff; }}
-    .b-tile small {{ font-size: 0.78rem; opacity: 0.88; }}
-    .b-tile strong {{ font-size: 1.25rem; font-weight: 800; }}
-    .bento-bottom {{ background: rgba(255,255,255,0.97); color: #0f172a; border-radius: {card_r}; padding: 24px; }}
-    .b-label {{ font-size: 0.8rem; font-weight: 800; color: {pal["ink"]}; margin-bottom: 12px; text-transform: uppercase; letter-spacing: 0.05em; }}
-    .b-pills {{ display: flex; flex-direction: column; gap: 8px; font-size: 0.92rem; color: #334155; font-weight: 600; }}
-
-    .exec-panel-light {{ background: #ffffff; color: #1e293b; border: 1px solid {pal["border"]}; border-top: 4px solid {pal["accent"]}; border-radius: {card_r}; padding: 34px; box-shadow: 0 20px 40px -16px rgba(15,23,42,0.09); }}
-    .ep-tag-light {{ font-size: 0.72rem; font-weight: 800; letter-spacing: 0.08em; color: {pal["accent"]}; margin-bottom: 10px; }}
-    .exec-panel-light h3 {{ font-size: 1.32rem; color: {pal["ink"]}; margin-bottom: 18px; }}
-    .ep-list-light {{ list-style: none; display: flex; flex-direction: column; gap: 14px; font-size: 0.95rem; color: #334155; margin-bottom: 22px; }}
-    .ep-list-light strong {{ color: {pal["accent"]}; margin-right: 6px; }}
-    .ep-foot-light {{ border-top: 1px solid #e2e8f0; padding-top: 14px; font-size: 0.85rem; color: #475569; }}
-
-    .metrics-wrap {{ margin-top: {"-44px" if template_id == 2 else "0"}; position: relative; z-index: 10; padding: {"0 0 24px" if template_id == 2 else "32px 0"}; background: {"transparent" if template_id == 2 else "#ffffff"}; border-bottom: {"none" if template_id == 2 else "1px solid #e2e8f0"}; }}
-    .metrics-grid {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; }}
-    @media (max-width: 760px) {{ .metrics-grid {{ grid-template-columns: repeat(2, 1fr); }} }}
-    .m-card {{ background: #ffffff; border: 1px solid #e2e8f0; border-radius: {card_r}; padding: 20px; text-align: center; box-shadow: 0 10px 25px -12px rgba(15,23,42,0.07); }}
-    .m-val {{ font-size: 1.25rem; font-weight: 800; color: {pal["ink"]}; }}
-    .m-lbl {{ font-size: 0.8rem; color: #64748b; font-weight: 600; margin-top: 3px; }}
-
-    .sec {{ padding: 72px 0; }}
-    .sec-tint {{ background: #f8fafc; border-top: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0; }}
-    .sec-head {{ max-width: 680px; margin-bottom: 38px; }}
-    .kicker {{ display: block; font-size: 0.76rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: {pal["accent"]}; margin-bottom: 8px; }}
-    h2 {{ font-size: 1.95rem; font-weight: 800; color: {pal["ink"]}; letter-spacing: -0.02em; line-height: 1.22; }}
-
-    .about-split {{ display: grid; grid-template-columns: 1fr 1fr; gap: 38px; }}
-    @media (max-width: 780px) {{ .about-split {{ grid-template-columns: 1fr; }} }}
-    .about-split p {{ color: #475569; font-size: 1.02rem; }}
-
-    .cards-3 {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }}
-    @media (max-width: 860px) {{ .cards-3 {{ grid-template-columns: 1fr; }} }}
-    .feature-card {{ background: #ffffff; border: 1px solid #e2e8f0; border-radius: {card_r}; padding: 28px; display: flex; flex-direction: column; justify-content: space-between; }}
-    .fc-top {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }}
-    .fc-idx {{ font-size: 0.78rem; font-weight: 800; color: {pal["accent"]}; background: {pal["accent_soft"]}; border: 1px solid {pal["border"]}; padding: 4px 10px; border-radius: 6px; }}
-    .fc-tag {{ font-size: 0.74rem; font-weight: 700; color: #64748b; }}
-    .feature-card h3 {{ font-size: 1.16rem; color: {pal["ink"]}; margin-bottom: 10px; font-weight: 800; }}
-    .feature-card p {{ font-size: 0.94rem; color: #475569; margin-bottom: 16px; }}
-    .fc-bullets {{ list-style: none; display: flex; flex-direction: column; gap: 7px; font-size: 0.87rem; color: #334155; font-weight: 600; margin-bottom: 20px; }}
-    .fc-link {{ font-size: 0.88rem; font-weight: 700; color: {pal["accent"]}; text-decoration: none; }}
-
-    .zigzag-list {{ display: flex; flex-direction: column; gap: 22px; }}
-    .zz-row {{ background: #ffffff; border: 1px solid #e2e8f0; border-radius: {card_r}; padding: 30px; display: grid; grid-template-columns: 1.25fr 0.95fr; gap: 30px; align-items: center; }}
-    @media (max-width: 820px) {{ .zz-row {{ grid-template-columns: 1fr; }} }}
-    .zz-content h3 {{ font-size: 1.24rem; color: {pal["ink"]}; margin: 12px 0 10px; font-weight: 800; }}
-    .zz-content p {{ color: #475569; font-size: 0.95rem; margin-bottom: 14px; }}
-    .zz-box {{ background: {pal["accent_soft"]}; border: 1px solid {pal["border"]}; border-radius: {card_r}; padding: 22px; }}
-    .zz-box-head {{ font-size: 0.8rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; color: {pal["ink"]}; margin-bottom: 10px; }}
-
-    .matrix-grid {{ display: flex; flex-direction: column; border: 1px solid #e2e8f0; border-radius: {card_r}; background: #ffffff; overflow: hidden; }}
-    .matrix-row {{ display: grid; grid-template-columns: 1fr 1.2fr 1fr; gap: 20px; padding: 24px; border-bottom: 1px solid #e2e8f0; align-items: start; }}
-    .matrix-row:last-child {{ border-bottom: none; }}
-    .mx-left h3 {{ font-size: 1.12rem; color: {pal["ink"]}; margin-top: 10px; }}
-    .mx-mid p {{ font-size: 0.93rem; color: #475569; }}
-    @media (max-width: 820px) {{ .matrix-row {{ grid-template-columns: 1fr; }} }}
-
-    .steps-4 {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; }}
-    @media (max-width: 900px) {{ .steps-4 {{ grid-template-columns: repeat(2, 1fr); }} }}
-    @media (max-width: 540px) {{ .steps-4 {{ grid-template-columns: 1fr; }} }}
-    .step-card {{ background: #ffffff; border: 1px solid #e2e8f0; border-top: 3px solid {pal["accent"]}; border-radius: {card_r}; padding: 22px; }}
-    .st-head {{ font-weight: 800; font-size: 1rem; color: {pal["ink"]}; margin-bottom: 8px; }}
-    .step-card p {{ font-size: 0.89rem; color: #475569; }}
-
-    .faq-wrap {{ max-width: 840px; display: flex; flex-direction: column; gap: 14px; }}
-    .faq-item {{ background: #ffffff; border: 1px solid #e2e8f0; border-radius: {card_r}; padding: 20px 24px; }}
-    .faq-item summary {{ font-weight: 700; font-size: 1.02rem; color: {pal["ink"]}; cursor: pointer; }}
-    .faq-item p {{ margin-top: 10px; font-size: 0.93rem; color: #475569; }}
-
-    .contact-grid {{ display: grid; grid-template-columns: 1fr 1.35fr; gap: 40px; align-items: start; }}
-    @media (max-width: 840px) {{ .contact-grid {{ grid-template-columns: 1fr; }} }}
-    .contact-card {{ background: {pal["accent_soft"]}; border: 1px solid {pal["border"]}; border-radius: {card_r}; padding: 32px; }}
-    .contact-card h3 {{ color: {pal["ink"]}; font-size: 1.28rem; margin-bottom: 10px; }}
-    .contact-card p {{ color: #334155; font-size: 0.95rem; margin-bottom: 14px; }}
-    .form-panel {{ background: #ffffff; border: 1px solid #e2e8f0; border-radius: {card_r}; padding: 32px; }}
-    .row2 {{ display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }}
-    @media (max-width: 560px) {{ .row2 {{ grid-template-columns: 1fr; }} }}
-    label {{ display: block; font-size: 0.84rem; font-weight: 700; color: #1e293b; margin-bottom: 6px; }}
-    input, textarea {{ width: 100%; padding: 11px 14px; margin-bottom: 16px; border: 1px solid #cbd5e1; border-radius: {btn_r}; font-family: inherit; font-size: 0.94rem; }}
-    button[type="submit"] {{ background: {pal["accent"]}; color: #ffffff; border: none; padding: 13px 26px; border-radius: {btn_r}; font-weight: 700; font-size: 0.95rem; cursor: pointer; }}
-
-    footer {{ background: {pal["foot_bg"]}; color: #475569; border-top: 1px solid #e2e8f0; padding: 38px 0; font-size: 0.88rem; }}
-    .foot-row {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px; }}
-    .foot-link {{ color: {pal["ink"]}; font-weight: 600; text-decoration: none; }}
-    .foot-link:hover {{ color: {pal["accent"]}; }}
-  </style>
-</head>
-<body>
-  {nav_markup}
-  {hero_html}
-  {metrics_section_html}
-  {middle_html}
-  {context_images_html}
-  <section id="contact" class="sec">
-    <div class="container contact-grid">
-      <div class="contact-card">
-        <span class="kicker">Direct Desk</span>
-        <h3>{_html.escape(sw["contact_h"])}</h3>
-        <p>Write directly for consultations, scope reviews, and {_html.escape(sector_label.lower())} inquiries.</p>
-        {contact_info_html}
-      </div>
-      <div class="form-panel">
-        <form onsubmit="event.preventDefault(); document.getElementById('formAck').textContent='Thank you. Your inquiry has been received by {safe_brand} ({safe_email}).';">
-          <div class="row2">
-            <div>
-              <label>Full Name</label>
-              <input type="text" required placeholder="Alex Morgan" />
-            </div>
-            <div>
-              <label>Work Email</label>
-              <input type="email" required placeholder="alex@company.com" />
-            </div>
-          </div>
-          <label>Subject</label>
-          <input type="text" required placeholder="General Inquiry" />
-          <label>Message</label>
-          <textarea rows="4" required placeholder="Tell us how {safe_brand} can assist you..."></textarea>
-          <button type="submit">{_html.escape(sw["contact_btn"])}</button>
-          <p id="formAck" style="margin-top:12px;color:#047857;font-weight:700;font-size:0.9rem;"></p>
-        </form>
-      </div>
-    </div>
-  </section>
-  {newsletter_html}
-  <footer>
-    <div class="container foot-row">
-      <div>&copy; 2026 {safe_brand} ({safe_domain}). All rights reserved.{infoscience_footer_html}{footer_links_html}</div>
-      {footer_right_html}
-    </div>
-  </footer>
-  {nav_close_markup}
-  {optional_modals_html}
-</body>
-</html>"""
+    content = {
+        "brand": brand,
+        "domain": domain,
+        "email": resolved_email,
+        "address": resolved_address,
+        "sector_label": sector_label,
+        "tag_text": sector_label,
+        "headline": headline,
+        "lead": raw_lead,
+        "cta1": sw["cta1"],
+        "cta2": sw["cta2"],
+        "nav": sw["nav"],
+        "about_k": sw["about_k"],
+        "about_h": about_h,
+        "about_p1": about_p1,
+        "about_p2": about_p2,
+        "services_k": sw["services_k"] or sector_label,
+        "services_h": sw["services_h"],
+        "services": chosen_services,
+        "process_k": sw["process_k"],
+        "process_h": sw["process_h"],
+        "steps": steps_list,
+        "faq_k": sw["faq_k"],
+        "faq_h": sw["faq_h"],
+        "faqs": chosen_faqs,
+        "show_faq": bool(include_faq or "faq" in prompt_dir["raw"].lower()),
+        "stats": stats_pair,
+        "contact_h": sw["contact_h"],
+        "contact_btn": sw["contact_btn"],
+        "footer_blurb": f"{sector_label} — clear guidance, structured delivery and direct contact with the {brand} team.",
+        "photos": photos,
+        "illustrations_html": illustrations_html,
+        "widget_html": interactive_widget_html,
+        "widget_js": interactive_js,
+        "newsletter_html": newsletter_html,
+        "footer_links_html": footer_links_html,
+        "modals_html": optional_modals_html,
+        "infoscience_html": infoscience_footer_html,
+        "pages": site_pages,
+    }
+    html_doc = _site_designer.render_page(content, design)
 
     unsubscribe_html = (
         _build_unsubscribe_page_html(
@@ -14368,7 +14476,64 @@ def _build_domain_site_payload(
     return {
         "html": html_doc,
         "unsubscribe_html": unsubscribe_html,
+        "design_fingerprint": design["fingerprint"],
+        "photos_used": len(photos),
+        "photo_note": photo_note,
+        "reference_summary": {
+            "requested": bool((reference_url or "").strip()),
+            "ok": bool(ref_data.get("ok")),
+            "host": ref_data.get("host", ""),
+            "title": ref_data.get("title", ""),
+            "error": ref_data.get("error", ""),
+        },
     }
+
+
+SITE_PAGE_KEYS = ("home", "about", "services", "process", "gallery", "faq", "contact")
+SITE_PAGE_DEFAULT_LABELS = {"home": "Home", "about": "About", "services": "Services", "process": "Process",
+                            "gallery": "Gallery", "faq": "FAQ", "contact": "Contact"}
+
+
+def _site_pages_from_data(data: dict) -> dict | None:
+    """Tab 8 "Website Menu Buttons": {key: custom label or ""} for the ticked buttons, or None for all (default)."""
+    raw = data.get("site_pages")
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for k in SITE_PAGE_KEYS:
+        if k in raw:
+            label = re.sub(r"[<>\"]+", "", str(raw.get(k) or "")).strip()[:30]
+            out[k] = label
+    return out
+
+
+def _photo_ai_config(data: dict, request: Request, include_photos: bool) -> dict | None:
+    """Settings for AI-generated photos (Tab 8), or None to use stock photos."""
+    source = (data.get("photo_source") or "stock").strip().lower()
+    if not include_photos or source not in ("ai_pool", "ai_unique"):
+        return None
+    provider = (data.get("ai_provider") or "gemini").strip().lower()
+    key = _ai_provider_key(provider, (data.get("ai_api_key") or data.get("gemini_api_key") or "").strip())
+    try:
+        pool_size = max(5, min(40, int(data.get("photo_pool_size") or 10)))
+    except (TypeError, ValueError):
+        pool_size = 10
+    return {
+        "mode": "unique" if source == "ai_unique" else "pool",
+        "provider": provider,
+        "key": key,
+        "model": (data.get("ai_image_model") or "").strip(),
+        "base_url": str(request.base_url),
+        "pool_size": pool_size,
+    }
+
+
+@app.get("/ai-photos/{name}")
+async def ai_photo_file(name: str):
+    path = _ai_images.file_path(name)
+    if not path:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return FileResponse(path, headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
 @app.post("/api/s3-preview-generate")
@@ -14427,7 +14592,13 @@ async def s3_preview_generate_handler(request: Request):
         include_subscriber_count = str(data.get("include_subscriber_count", "false")).lower() == "true"
         subscriber_count_text = (data.get("subscriber_count_text") or "").strip()
 
+        photos_api_key = (data.get("photos_api_key") or "").strip()
+        photo_ai = _photo_ai_config(data, request, include_photos)
+        site_pages = _site_pages_from_data(data)
+        # One id per batch: the design system deals each batch its own non-repeating set of layouts.
+        batch_key = hashlib.sha1("\n".join(domains).encode("utf-8")).hexdigest()[:16]
         mod_opts = _site_module_opts_from_data(data)
+        shared_ref_data = _get_reference_site_cached(reference_url) if reference_url else {}
 
         def _preview_one(dom: str, b_idx: int) -> dict:
             gem_html = None
@@ -14443,6 +14614,8 @@ async def s3_preview_generate_handler(request: Request):
                 custom_industry=custom_industry,
                 custom_prompt=custom_prompt,
                 regen_seed=regen_seed,
+                ref_corpus=shared_ref_data.get("corpus", ""),
+                ref_data=shared_ref_data,
             )
             if use_gemini:
                 gem_html, gem_model, gem_err, bp = _generate_gemini_site_with_meta(
@@ -14473,6 +14646,10 @@ async def s3_preview_generate_handler(request: Request):
                     include_photos=include_photos,
                     include_subscriber_count=include_subscriber_count,
                     subscriber_count_text=subscriber_count_text,
+                    photos_api_key=photos_api_key,
+                    photo_ai=photo_ai,
+                    site_pages=site_pages,
+                    batch_key=batch_key,
                 )
 
             analysis = {}
@@ -14499,6 +14676,11 @@ async def s3_preview_generate_handler(request: Request):
                 include_photos=include_photos,
                 include_subscriber_count=include_subscriber_count,
                 subscriber_count_text=subscriber_count_text,
+                batch_key=batch_key,
+                regen_seed=regen_seed,
+                photos_api_key=photos_api_key,
+                photo_ai=photo_ai,
+                site_pages=site_pages,
             )
             mods_added: list[str] = []
             if gem_html:
@@ -14506,20 +14688,40 @@ async def s3_preview_generate_handler(request: Request):
             final_html = gem_html or (
                 _apply_seo_pack(payload["html"], dom) if mod_opts.get("include_seo_pack") else payload["html"]
             )
+            ref_sum = payload.get("reference_summary") or {}
+            ref_tag = ""
+            if ref_sum.get("requested"):
+                ref_tag = (
+                    f" • Ref: {ref_sum.get('host') or 'URL'}"
+                    if ref_sum.get("ok")
+                    else f" • Ref URL unreachable ({ref_sum.get('error') or 'failed'})"
+                )
             engine_label = (
-                f"{ai_label} ({gem_model})" + (f" + added: {', '.join(mods_added)}" if mods_added else "")
+                f"{ai_label} ({gem_model})" + (f" + added: {', '.join(mods_added)}" if mods_added else "") + ref_tag
                 if gem_html
-                else (f"Local Fallback ({gem_err})" if use_gemini and gem_err else "Local Design Engine")
+                else ((f"Local Fallback ({gem_err})" if use_gemini and gem_err else "Local Design Engine") + ref_tag)
             )
+            # A prompt-led AI page follows the user's brief, not the auto blueprint, so label it that way.
+            prompt_led = bool(gem_html and custom_prompt)
             return {
                 "domain": dom,
-                "website_type": bp.get("type_label") or analysis.get("recommended_type") or website_type,
+                "website_type": "From your prompt" if prompt_led else (bp.get("type_label") or analysis.get("recommended_type") or website_type),
                 "industry": bp.get("resolved_industry") or analysis.get("industry") or industry,
-                "design": f"{bp.get('layout_name', 'Custom')} • {bp.get('palette_name', '')}",
+                "design": (
+                    "AI design from your prompt" if prompt_led
+                    else f"{bp.get('layout_name', 'Custom')} • {bp.get('palette_name', '')}" if gem_html
+                    else payload.get("design_fingerprint", "")
+                ) + (
+                    (f" • {payload['photos_used']} {'AI ' if photo_ai and not payload.get('photo_note') else ''}photos"
+                     + (f" ({payload['photo_note']})" if payload.get("photo_note") else ""))
+                    if (not gem_html and payload.get("photos_used"))
+                    else (f" • no photos: {payload['photo_note']}" if (include_photos and not gem_html and payload.get("photo_note")) else "")
+                ),
                 "engine": engine_label,
                 "gemini_used": bool(gem_html),
                 "gemini_error": gem_err,
                 "modules_added": mods_added,
+                "reference_summary": ref_sum,
                 "preview_html": final_html,
             }
 
@@ -14528,6 +14730,129 @@ async def s3_preview_generate_handler(request: Request):
         return {"ok": True, "items": items}
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"Preview generation failed: {exc}"}, status_code=500)
+
+
+_UPLOAD_MAX_BYTES = 300 * 1024 * 1024
+_UPLOAD_SKIP_RE = re.compile(r"(^|/)(\.|__MACOSX/|Thumbs\.db$|desktop\.ini$)", re.I)
+
+
+def _upload_content_type(key: str) -> str:
+    import mimetypes
+    ext = key.rsplit(".", 1)[-1].lower() if "." in key else ""
+    known = {
+        "html": "text/html; charset=utf-8", "htm": "text/html; charset=utf-8",
+        "css": "text/css; charset=utf-8", "js": "application/javascript; charset=utf-8",
+        "mjs": "application/javascript; charset=utf-8", "json": "application/json",
+        "svg": "image/svg+xml", "webp": "image/webp", "avif": "image/avif",
+        "ico": "image/x-icon", "woff": "font/woff", "woff2": "font/woff2",
+        "ttf": "font/ttf", "otf": "font/otf", "txt": "text/plain; charset=utf-8",
+        "xml": "application/xml", "webmanifest": "application/manifest+json",
+        "mp4": "video/mp4", "webm": "video/webm", "pdf": "application/pdf",
+    }
+    return known.get(ext) or mimetypes.guess_type(key)[0] or "application/octet-stream"
+
+
+def _strip_common_folder(files: dict) -> dict:
+    """If every file sits in one top folder (e.g. 'mysite/index.html'), serve that folder as the site root."""
+    while files and "index.html" not in files:
+        tops = {k.split("/", 1)[0] for k in files}
+        if len(tops) != 1 or any("/" not in k for k in files):
+            break
+        files = {k.split("/", 1)[1]: v for k, v in files.items()}
+    return files
+
+
+def _parse_uploaded_site_files(data: dict, domains: list) -> tuple:
+    """Turn the uploaded files (from a folder picker, single files or ZIPs) into {domain: {s3_key: bytes}}.
+
+    upload_mode 'same': every domain gets the same site.
+    upload_mode 'per_domain': a top folder or ZIP named after the domain (brand.com/ or brand.com.zip) goes to that domain.
+    """
+    import base64
+    import io
+    import zipfile
+
+    items = data.get("upload_files") or []
+    if not isinstance(items, list) or not items:
+        return None, "Choose your website files (a folder or a .zip) first."
+    flat: dict = {}
+    total = 0
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        path = str(it.get("path") or "").replace("\\", "/").lstrip("/")
+        try:
+            raw = base64.b64decode(it.get("b64") or "", validate=False)
+        except Exception:
+            return None, f"Could not read uploaded file {path}."
+        if not path:
+            continue
+        if path.lower().endswith(".zip"):
+            stem = path[:-4]
+            try:
+                zf = zipfile.ZipFile(io.BytesIO(raw))
+            except zipfile.BadZipFile:
+                return None, f"{path} is not a valid ZIP file."
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                total += info.file_size
+                if total > _UPLOAD_MAX_BYTES:
+                    return None, "Uploaded files are larger than 300 MB."
+                name = info.filename.replace("\\", "/").lstrip("/")
+                flat[f"{stem}/{name}"] = zf.read(info)
+        else:
+            total += len(raw)
+            flat[path] = raw
+        if total > _UPLOAD_MAX_BYTES:
+            return None, "Uploaded files are larger than 300 MB."
+
+    clean = {}
+    for k, v in flat.items():
+        parts = [p for p in k.split("/") if p not in ("", ".")]
+        if ".." in parts:
+            continue
+        k = "/".join(parts)
+        if k and not _UPLOAD_SKIP_RE.search(k):
+            clean[k] = v
+    if not clean:
+        return None, "No usable files were found in the upload."
+
+    mode = (data.get("upload_mode") or "same").strip().lower()
+    # A folder named after a domain, at any depth (e.g. inside a ZIP: sites.zip/brand.com/index.html),
+    # holds that domain's site. If the upload has such folders, use them even in "same" mode.
+    names = {}
+    for d in domains:
+        names[d] = d
+        names[f"www.{d}"] = d
+    groups: dict = {}
+    for k, v in clean.items():
+        parts = k.split("/")
+        for i, seg in enumerate(parts[:-1]):
+            d = names.get(seg.strip().lower())
+            if d:
+                groups.setdefault(d, {})["/".join(parts[i + 1:])] = v
+                break
+    if groups:
+        mode = "per_domain"
+    out: dict = {}
+    if mode == "per_domain":
+        for d in domains:
+            if groups.get(d):
+                out[d] = _strip_common_folder(groups[d])
+        if not out:
+            return None, (
+                "Per-domain upload: no folder or ZIP matched a domain in the list. "
+                "Name each one after its domain, e.g. brandone.com/ or brandone.com.zip."
+            )
+    else:
+        site = _strip_common_folder(clean)
+        for d in domains:
+            out[d] = site
+    for d, files in out.items():
+        if "index.html" not in files:
+            return None, f"No index.html at the top of the files for {d}. The site's home page must be named index.html."
+    return out, ""
 
 
 @app.post("/api/s3-deploy")
@@ -14611,6 +14936,7 @@ async def s3_deploy_handler(request: Request):
 
         if not domains:
             return JSONResponse({"ok": False, "error": "No valid root domains provided."}, status_code=400)
+        batch_key = hashlib.sha1("\n".join(domains).encode("utf-8")).hexdigest()[:16]
 
         action = (data.get("s3_action") or data.get("action") or "deploy").strip().lower()
         website_type = (data.get("website_type") or "auto").strip().lower()
@@ -14644,6 +14970,14 @@ async def s3_deploy_handler(request: Request):
                 if isinstance(v, str) and "<html" in v.lower() and "</html>" in v.lower() and len(v) < 3_000_000:
                     prebuilt_html[str(k).strip().lower()] = v
 
+        # "Upload my own files": deploy the user's site files instead of generating a site.
+        own_site_files: dict = {}
+        site_source = (data.get("site_source") or "generate").strip().lower()
+        if action == "deploy" and site_source == "upload":
+            own_site_files, upload_err = _parse_uploaded_site_files(data, domains)
+            if upload_err:
+                return JSONResponse({"ok": False, "error": upload_err}, status_code=400)
+
         include_newsletter = str(data.get("include_newsletter", "false")).lower() == "true"
         include_legal_pages = str(data.get("include_legal_pages", "false")).lower() == "true"
         include_email_prefs = str(data.get("include_email_prefs", "false")).lower() == "true"
@@ -14653,6 +14987,9 @@ async def s3_deploy_handler(request: Request):
         include_photos = str(data.get("include_photos", "false")).lower() == "true"
         include_subscriber_count = str(data.get("include_subscriber_count", "false")).lower() == "true"
         subscriber_count_text = (data.get("subscriber_count_text") or "").strip()
+        photos_api_key = (data.get("photos_api_key") or "").strip()
+        photo_ai = _photo_ai_config(data, request, include_photos)
+        site_pages = _site_pages_from_data(data)
         mod_opts = _site_module_opts_from_data(data)
 
         aws_access_key = (data.get("aws_access_key") or data.get("access_key") or "").strip()
@@ -14974,26 +15311,77 @@ async def s3_deploy_handler(request: Request):
                     },
                 )
 
-                gen_engine = "Local Engine"
-                site_html = None
-                gem_err = ""
-                bp_info = {}
-                if domain in prebuilt_html:
-                    site_html = prebuilt_html[domain]
-                    gen_engine = "Previewed Design (reused, no regeneration)"
-                elif use_gemini:
-                    site_html, gem_model, gem_err, bp_info = _generate_gemini_site_with_meta(
-                        domain=domain,
-                        brand=_humanize_brand(domain),
-                        website_type=website_type,
-                        industry=industry,
-                        custom_prompt=custom_prompt,
-                        reference_url=reference_url,
-                        gemini_api_key=gemini_api_key,
-                        ai_provider=ai_provider,
-                        ai_model=ai_model,
+                if site_source == "upload":
+                    files = own_site_files.get(domain)
+                    if not files:
+                        raise RuntimeError(
+                            f"No uploaded folder or ZIP is named {domain} (per-domain upload needs {domain}/ or {domain}.zip)"
+                        )
+                    for file_key, file_bytes in files.items():
+                        s3_client.put_object(
+                            Bucket=domain,
+                            Key=file_key,
+                            Body=file_bytes,
+                            ContentType=_upload_content_type(file_key),
+                        )
+                    gen_engine = f"Your files • {len(files)} uploaded"
+                    bp_info = {"layout_name": "Your uploaded files"}
+                    gem_err = ""
+                    site_html = files["index.html"].decode("utf-8", errors="replace")
+                else:
+                    gen_engine = "Local Engine"
+                    site_html = None
+                    gem_err = ""
+                    bp_info = {}
+                    if domain in prebuilt_html:
+                        site_html = prebuilt_html[domain]
+                        gen_engine = "Previewed Design (reused, no regeneration)"
+                    elif use_gemini:
+                        site_html, gem_model, gem_err, bp_info = _generate_gemini_site_with_meta(
+                            domain=domain,
+                            brand=_humanize_brand(domain),
+                            website_type=website_type,
+                            industry=industry,
+                            custom_prompt=custom_prompt,
+                            reference_url=reference_url,
+                            gemini_api_key=gemini_api_key,
+                            ai_provider=ai_provider,
+                            ai_model=ai_model,
+                            batch_idx=idx,
+                            total_domains=len(domains),
+                            custom_industry=custom_industry,
+                            include_infoscience=include_infoscience,
+                            include_address=include_address,
+                            address_country=address_country,
+                            address_countries=address_countries,
+                            email_from_name=email_from_name,
+                            include_newsletter=include_newsletter,
+                            include_legal_pages=include_legal_pages,
+                            include_email_prefs=include_email_prefs,
+                            include_cookie_banner=include_cookie_banner,
+                            include_faq=include_faq,
+                            include_social_links=include_social_links,
+                            include_photos=include_photos,
+                            include_subscriber_count=include_subscriber_count,
+                            subscriber_count_text=subscriber_count_text,
+                            photos_api_key=photos_api_key,
+                            photo_ai=photo_ai,
+                            site_pages=site_pages,
+                            batch_key=batch_key,
+                        )
+                        if site_html:
+                            gen_engine = f"{ai_label} • {gem_model}"
+                        else:
+                            short_err = re.sub(r"\s+", " ", str(gem_err or "unknown error"))[:220]
+                            gen_engine = f"Local Fallback — {ai_label} failed: {short_err}"
+
+                    site_payload = _build_domain_site_payload(
+                        domain,
+                        industry,
+                        custom_prompt,
+                        reference_url,
                         batch_idx=idx,
-                        total_domains=len(domains),
+                        website_type=bp_info.get("resolved_type_key") or website_type,
                         custom_industry=custom_industry,
                         include_infoscience=include_infoscience,
                         include_address=include_address,
@@ -15009,90 +15397,82 @@ async def s3_deploy_handler(request: Request):
                         include_photos=include_photos,
                         include_subscriber_count=include_subscriber_count,
                         subscriber_count_text=subscriber_count_text,
+                        batch_key=batch_key,
+                        photos_api_key=photos_api_key,
+                        photo_ai=photo_ai,
+                        site_pages=site_pages,
                     )
                     if site_html:
-                        gen_engine = f"{ai_label} • {gem_model}"
+                        site_html, mods_added = _finalize_ai_site(site_html, domain, mod_opts, idx)
+                        if mods_added:
+                            gen_engine += f" + added: {', '.join(mods_added)}"
                     else:
-                        short_err = re.sub(r"\s+", " ", str(gem_err or "unknown error"))[:220]
-                        gen_engine = f"Local Fallback — {ai_label} failed: {short_err}"
+                        site_html = site_payload["html"]
+                        if mod_opts.get("include_seo_pack"):
+                            site_html = _apply_seo_pack(site_html, domain)
+                    ref_sum = site_payload.get("reference_summary") or {}
+                    if ref_sum.get("requested") and "Previewed Design" not in gen_engine:
+                        gen_engine += f" • Ref: {ref_sum.get('host') or 'URL'}" if ref_sum.get("ok") else " • Ref unreachable"
 
-                site_payload = _build_domain_site_payload(
-                    domain,
-                    industry,
-                    custom_prompt,
-                    reference_url,
-                    batch_idx=idx,
-                    website_type=bp_info.get("resolved_type_key") or website_type,
-                    custom_industry=custom_industry,
-                    include_infoscience=include_infoscience,
-                    include_address=include_address,
-                    address_country=address_country,
-                    address_countries=address_countries,
-                    email_from_name=email_from_name,
-                    include_newsletter=include_newsletter,
-                    include_legal_pages=include_legal_pages,
-                    include_email_prefs=include_email_prefs,
-                    include_cookie_banner=include_cookie_banner,
-                    include_faq=include_faq,
-                    include_social_links=include_social_links,
-                    include_photos=include_photos,
-                    include_subscriber_count=include_subscriber_count,
-                    subscriber_count_text=subscriber_count_text,
-                )
-                if site_html:
-                    site_html, mods_added = _finalize_ai_site(site_html, domain, mod_opts, idx)
-                    if mods_added:
-                        gen_engine += f" + added: {', '.join(mods_added)}"
-                else:
-                    site_html = site_payload["html"]
-                    if mod_opts.get("include_seo_pack"):
-                        site_html = _apply_seo_pack(site_html, domain)
-
-
-                s3_client.put_object(
-                    Bucket=domain,
-                    Key="index.html",
-                    Body=site_html.encode("utf-8"),
-                    ContentType="text/html; charset=utf-8",
-                )
-
-                if mod_opts.get("include_seo_pack"):
-                    seo_pages = ["index.html"]
-                    if website_type == "mpa":
-                        seo_pages = list(WEBSITE_TYPE_CATALOG.get(website_type, WEBSITE_TYPE_CATALOG["corporate"])[1])
-                    for seo_key, seo_body in _seo_side_files(domain, seo_pages).items():
+                    # Copy stock photos into the bucket so the live site does not hotlink them.
+                    try:
+                        site_html, photo_files = _site_photos.localize_photos(site_html)
+                    except Exception:
+                        photo_files = {}
+                    for photo_key, photo_bytes in photo_files.items():
                         s3_client.put_object(
                             Bucket=domain,
-                            Key=seo_key,
-                            Body=seo_body.encode("utf-8"),
-                            ContentType="text/plain; charset=utf-8" if seo_key.endswith(".txt") else "application/xml",
+                            Key=photo_key,
+                            Body=photo_bytes,
+                            ContentType={"png": "image/png", "webp": "image/webp"}.get(photo_key.rsplit(".", 1)[-1], "image/jpeg"),
                         )
+                    if photo_files:
+                        gen_engine += f" • {len(photo_files)} photos uploaded"
 
-                if site_payload.get("unsubscribe_html"):
                     s3_client.put_object(
                         Bucket=domain,
-                        Key="unsubscribe.html",
-                        Body=site_payload["unsubscribe_html"].encode("utf-8"),
+                        Key="index.html",
+                        Body=site_html.encode("utf-8"),
                         ContentType="text/html; charset=utf-8",
                     )
 
-                if website_type == "mpa":
-                    _, mpa_pages = WEBSITE_TYPE_CATALOG.get(website_type, WEBSITE_TYPE_CATALOG["corporate"])
-                    for page_file in mpa_pages:
-                        if page_file == "index.html":
-                            continue
-                        slug = page_file.removesuffix(".html")
-                        page_html = site_html.replace(
-                            'href="#home"', 'href="index.html"'
-                        ).replace(
-                            f'href="#{slug}"', f'href="{page_file}"'
-                        )
+                    if mod_opts.get("include_seo_pack"):
+                        seo_pages = ["index.html"]
+                        if website_type == "mpa":
+                            seo_pages = list(WEBSITE_TYPE_CATALOG.get(website_type, WEBSITE_TYPE_CATALOG["corporate"])[1])
+                        for seo_key, seo_body in _seo_side_files(domain, seo_pages).items():
+                            s3_client.put_object(
+                                Bucket=domain,
+                                Key=seo_key,
+                                Body=seo_body.encode("utf-8"),
+                                ContentType="text/plain; charset=utf-8" if seo_key.endswith(".txt") else "application/xml",
+                            )
+
+                    if site_payload.get("unsubscribe_html"):
                         s3_client.put_object(
                             Bucket=domain,
-                            Key=f"{page_file}",
-                            Body=page_html.encode("utf-8"),
+                            Key="unsubscribe.html",
+                            Body=site_payload["unsubscribe_html"].encode("utf-8"),
                             ContentType="text/html; charset=utf-8",
                         )
+
+                    if website_type == "mpa":
+                        _, mpa_pages = WEBSITE_TYPE_CATALOG.get(website_type, WEBSITE_TYPE_CATALOG["corporate"])
+                        for page_file in mpa_pages:
+                            if page_file == "index.html":
+                                continue
+                            slug = page_file.removesuffix(".html")
+                            page_html = site_html.replace(
+                                'href="#home"', 'href="index.html"'
+                            ).replace(
+                                f'href="#{slug}"', f'href="{page_file}"'
+                            )
+                            s3_client.put_object(
+                                Bucket=domain,
+                                Key=f"{page_file}",
+                                Body=page_html.encode("utf-8"),
+                                ContentType="text/html; charset=utf-8",
+                            )
 
                 website_deployed = f"Deployed ({gen_engine}) • http://{s3_endpoint}"
             except Exception as exc:

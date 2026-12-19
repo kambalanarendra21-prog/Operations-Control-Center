@@ -10,3 +10,4 @@ jobs.db-journal
 *.sqlite3
 *.zip
 .DS_Store
+photo_cache/

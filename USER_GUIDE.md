@@ -299,7 +299,19 @@ After starting, hard-refresh Chrome with **`Ctrl + Shift + R`**.
      Build a sleek conversion-focused SaaS landing page for [BRAND] ([DOMAIN]) with pricing tiers and newsletter signup.
      ```
   3. Optional AI: check **Connect Gemini AI**, paste key, click **Test Connection**.
-  4. Configure **Optional Website Modules**: Newsletter Capture, Legal Pages, Email Unsubscribe Center, Cookie Consent, FAQ, Stock Photos, Region Address Footer, and **Show Subscribers Count** (leave blank for none, enter exact e.g. `45000`, or range like `20000 - 60000` for unique per-domain numbers).
+  4. Configure **Optional Website Modules**: Newsletter Capture, Legal Pages, Email Unsubscribe Center, Cookie Consent, FAQ, Real Photos Matching the Vertical, Region Address Footer, and **Show Subscribers Count** (leave blank for none, enter exact e.g. `45000`, or range like `20000 - 60000` for unique per-domain numbers).
+     - **Website Menu Buttons**: tick the menu buttons every site should have (Home, About, Services, Process, Gallery, FAQ, Contact) and optionally type a name for each (e.g. "Book Now" for Contact). An unticked button's section is left off the page too. Empty names let each site choose its own wording. Gallery shows only when the site has photos; without Contact, the call-to-action buttons open an email to the site's address. AI-made sites get the same menu.
+     - **Real Photos Matching the Vertical**: each site gets photos for its detected vertical in the hero, the about section and a gallery. Choose the **Photo Source**:
+       - **AI-generated, one set per vertical** (recommended): the AI connected in Tab 8 makes about 10 photos per vertical, which are saved and reused; each site gets its own mix. It works for static sites too, even when "Connect AI" is off for the page design. Image-capable providers: Google Gemini, OpenAI, xAI Grok, OpenRouter. A free-tier Gemini key cannot make images: turn on billing for the key in Google AI Studio (about $0.04 per image).
+       - **AI-generated, fresh for every domain**: 4 new photos per site. Slow and costly for big batches.
+       - **Free stock library**: built-in free photos (`photo_library.json`), no AI needed; a Pexels key is optional.
+       - If AI photos fail, the stock library is used, and the queue's design column says why. On deploy, all photos are copied into each S3 bucket under `assets/`.
+     - **Unique designs**: every static site is assembled from 8,640 layout combinations, with its own colour palette and font pair. Sites in the same batch never share a layout, so 1,000 domains give 1,000 different-looking sites.
+  4b. **Upload your own website files** (instead of generating): set **Website Files to Deploy** to **Upload my own website files**, then click **Choose Folder**, **Choose Files / ZIP**, or drag a folder/ZIP onto the box.
+     - **Same website on every domain**: the files go to every domain in the list. The home page must be `index.html`, either at the top or inside one top folder/ZIP (e.g. `mysite/index.html` or `dist/index.html` in a ZIP).
+     - **One site per domain**: name each folder or ZIP after its domain, e.g. `brandone.com/index.html` or `brandone.com.zip`. A domain with no matching folder/ZIP is reported as failed.
+     - Sub-folders (CSS, JS, images, extra pages) keep their paths in the bucket, and each file gets the right content type. Hidden files and `__MACOSX` are skipped. Limit: 300 MB per run.
+     - Bucket creation, public access, Cloudflare CNAMEs and SSL settings work the same as for generated sites. The design, AI and module options are ignored in this mode.
   5. **Important Safety Rule:** Leave **Confirm Replacement** **unchecked** to skip overwriting existing live buckets; check it only when deliberately replacing existing sites.
   6. Paste domains -> click **Preview & Queue** (browse **Prev/Next** and **Desktop/Tablet/Mobile** frames) -> click **Execute Bulk S3 Action** -> verify live with **👁 View**, **↗ Live**, or **🩺 Check in Tab 16**.
 
