@@ -11794,7 +11794,7 @@
       const mode = document.getElementById("s3UploadModeSelect")?.value || "same";
       if (help) {
         help.innerHTML = mode === "per_domain"
-          ? "Name each site's folder or ZIP after its domain, e.g. <code class=\"font-mono\">brandone.com/index.html</code> or <code class=\"font-mono\">brandone.com.zip</code>. Domains in the list without a matching folder/ZIP are reported as failed."
+          ? "Name each site's folder or ZIP after its domain, e.g. <code class=\"font-mono\">brandone.com/index.html</code> or <code class=\"font-mono\">brandone.com.zip</code>, or a single page named <code class=\"font-mono\">brandone.com.html</code>. Domains in the list without a matching folder/ZIP are reported as failed."
           : "The same files go to every domain in the list. The home page must be <code class=\"font-mono\">index.html</code> (it may sit inside one top folder or ZIP). CSS, JS, images and sub-pages are uploaded with their folders kept. If the upload has folders named after your domains (e.g. a ZIP with <code class=\"font-mono\">brandone.com/index.html</code> inside), each domain gets its own folder automatically.";
       }
       if (!box) return;
@@ -11804,10 +11804,10 @@
       const zips = s3UploadFiles.filter(f => /\.zip$/i.test(f.path)).length;
       let groups = "";
       if (mode === "per_domain") {
-        const tops = new Set(s3UploadFiles.map(f => f.path.includes("/") ? f.path.split("/")[0].toLowerCase() : (/\.zip$/i.test(f.path) ? f.path.slice(0, -4).toLowerCase() : "")).filter(Boolean));
+        const tops = new Set(); s3UploadFiles.forEach(f => f.path.toLowerCase().split("/").forEach(seg => tops.add(seg.replace(/\.(zip|html?)$/, ""))));
         const domains = parseS3Domains(document.getElementById("s3DomainsInput")?.value || "");
         const matched = domains.filter(d => tops.has(d) || tops.has("www." + d));
-        groups = `<div class="mt-1">Sites found: <b>${tops.size}</b> • matching the domain list: <b>${matched.length}/${domains.length}</b></div>`;
+        groups = `<div class="mt-1">Matching the domain list: <b>${matched.length}/${domains.length}</b>${zips ? " (ZIP contents are checked on deploy)" : ""}</div>`;
       }
       const list = s3UploadFiles.slice(0, 8).map(f => `<div class="font-mono truncate">${escapeHtmlS3Upload(f.path)}</div>`).join("");
       const more = s3UploadFiles.length > 8 ? `<div>…and ${s3UploadFiles.length - 8} more</div>` : "";

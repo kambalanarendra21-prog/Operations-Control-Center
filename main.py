@@ -14828,6 +14828,16 @@ def _parse_uploaded_site_files(data: dict, domains: list) -> tuple:
     groups: dict = {}
     for k, v in clean.items():
         parts = k.split("/")
+        # A single page named after its domain (brand.com.html) is that domain's home page.
+        base = parts[-1].strip().lower()
+        for ext in (".html", ".htm"):
+            if base.endswith(ext) and names.get(base[: -len(ext)]):
+                groups.setdefault(names[base[: -len(ext)]], {})["index.html"] = v
+                break
+        else:
+            base = ""
+        if base:
+            continue
         for i, seg in enumerate(parts[:-1]):
             d = names.get(seg.strip().lower())
             if d:
@@ -14843,7 +14853,7 @@ def _parse_uploaded_site_files(data: dict, domains: list) -> tuple:
         if not out:
             return None, (
                 "Per-domain upload: no folder or ZIP matched a domain in the list. "
-                "Name each one after its domain, e.g. brandone.com/ or brandone.com.zip."
+                "Name each one after its domain, e.g. brandone.com/ (folder), brandone.com.zip or brandone.com.html."
             )
     else:
         site = _strip_common_folder(clean)
