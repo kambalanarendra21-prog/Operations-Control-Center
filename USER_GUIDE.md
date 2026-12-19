@@ -316,8 +316,20 @@ After starting, hard-refresh Chrome with **`Ctrl + Shift + R`**.
   6. Paste domains -> click **Preview & Queue** (browse **Prev/Next** and **Desktop/Tablet/Mobile** frames) -> click **Execute Bulk S3 Action** -> verify live with **👁 View**, **↗ Live**, or **🩺 Check in Tab 16**.
 
 ## Tab 9: Postmaster DNS
-- **Prerequisites:** Google Postmaster OAuth2 token (`ya29...`) + Cloudflare API Token.
-- **Steps:** Save token -> click **Check Token Expiry** -> click **Fetch Unverified Domains from Postmaster** (or paste domains) -> execute to publish Google `TXT` verification records and verify ownership.
+- **Prerequisites:** Google OAuth2 token (`ya29...`) made in OAuth Playground with all 3 scopes:
+  ```text
+  https://www.googleapis.com/auth/postmaster.domain https://www.googleapis.com/auth/postmaster.readonly https://www.googleapis.com/auth/siteverification
+  ```
+  (enable **Gmail Postmaster Tools API** and **Google Site Verification API** in the Google Cloud project), plus a Cloudflare API Token with DNS Edit on the domains' zones.
+- **Steps:**
+  1. Paste the token in the **Saved Google Postmaster OAuth2 Token** card -> **⏱ Check Token Expiry** -> **Save**. The token lasts about 60 minutes.
+  2. Select the Cloudflare account that holds the domains.
+  3. **Verification Mode:** *Google Postmaster API v2 + CF DNS Auto-Verify* (recommended) or *Manual Google Site Verification TXT Only* (paste the `google-site-verification=...` value into Manual TXT Token).
+  4. Keep **DNS Propagation Wait** at 2 seconds (raise to 5–10 if many are pending).
+  5. Paste root domains or sending subdomains, one per line -> **🧹 Clean & Deduplicate**.
+  6. Click **✉️ Enroll & Verify Postmaster Domains**. A live progress panel lists every domain as **⏳ Waiting** and turns each row **✅ Done** / **❌ Failed** with its message as soon as that domain finishes, with a progress bar (`12 / 50 done • ✅ 11 • ❌ 1 • ~300s left`). 6 domains run at a time; each can take up to about 2 minutes because Tab 9 keeps re-checking until Google sees the new TXT record.
+  7. When the run ends, the **Live Execution Results** table appears. Click **🔁 Retry Failed** for anything still pending (wait 2–5 minutes first) and **⬇ Export Tab CSV** to keep a record.
+- **Results:** *Verified & Added to Postmaster Tools* = done. *Ownership Verified (not added to Postmaster)* = the token is missing the `postmaster.domain` scope: make a new token with all 3 scopes and run again, or add the domain at postmaster.google.com (it is accepted as verified). *Google cannot see the TXT record yet* = wait and Retry Failed.
 
 ## Tab 10: Yahoo Sender
 - **Prerequisites:** Active `Cookie:` string from `senders.yahooinc.com` + Cloudflare API Token.

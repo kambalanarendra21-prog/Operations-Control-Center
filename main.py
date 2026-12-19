@@ -3056,52 +3056,55 @@ async def bulk_postmaster(
             g_headers = {"Authorization": f"Bearer {g_token}", "Content-Type": "application/json"}
             client = build_resilient_session(g_headers)
 
-            v2_create_resp = client.post(
-                "https://gmailpostmastertools.googleapis.com/v2/domains",
-                params={"domainId": dom},
-                json={},
-                timeout=TIMEOUT,
-            )
-            if v2_create_resp.status_code == 400:
-                v2_create_resp = client.post(
-                    "https://gmailpostmastertools.googleapis.com/v2/domains",
-                    json={"domainName": dom},
-                    timeout=TIMEOUT,
-                )
-
+            pm_api = "https://gmailpostmastertools.googleapis.com/v2"
+            # Add the domain to Postmaster Tools (body {"domainId": "example.com"}; 409 = already added).
+            v2_create_resp = client.post(f"{pm_api}/domains", json={"domainId": dom}, timeout=TIMEOUT)
             v2_create = v2_create_resp.json() if v2_create_resp.text else {}
             v2_ok = (v2_create_resp.status_code in (200, 201, 409)) or ("name" in v2_create)
             v2_err_reason = v2_create.get("error", {}).get("message") or f"Postmaster HTTP {v2_create_resp.status_code}"
+            if "insufficient authentication scope" in v2_err_reason.lower():
+                v2_err_reason = (
+                    "token cannot add domains to Postmaster: make a new token that also has the "
+                    "https://www.googleapis.com/auth/postmaster.domain scope (see the Tab 9 guide, step 1)"
+                )
+            current_state = str(v2_create.get("verificationState") or "").upper()
+            if v2_ok and current_state != "VERIFIED":
+                info_resp = client.get(f"{pm_api}/domains/{dom}", timeout=TIMEOUT)
+                if info_resp.status_code == 200 and info_resp.text:
+                    current_state = str(info_resp.json().get("verificationState") or current_state).upper()
+            v2_verified = current_state == "VERIFIED"
 
-            txt_tok = v2_create.get("verificationToken") or ""
-            current_state = str(v2_create.get("verificationState") or v2_create.get("permission") or "").upper()
-
-            if v2_ok and not txt_tok:
-                dom_info_resp = client.get(f"https://gmailpostmastertools.googleapis.com/v2/domains/{dom}", timeout=TIMEOUT)
-                if dom_info_resp.text:
-                    dom_info = dom_info_resp.json()
-                    txt_tok = dom_info.get("verificationToken") or ""
-                    current_state = str(dom_info.get("verificationState") or dom_info.get("permission") or current_state).upper()
-
-            if not txt_tok:
-                tr_resp = client.post(
-                    "https://www.googleapis.com/siteVerification/v1/token",
-                    json={"verificationMethod": "DNS_TXT", "site": {"type": "INET_DOMAIN", "identifier": dom}},
+            # TXT values to publish: Postmaster's own token (if it needs one) and Google Site Verification's.
+            txt_tokens = []
+            if v2_ok and not v2_verified:
+                vt_resp = client.get(
+                    f"{pm_api}/domains/{dom}/verificationToken",
+                    params={"verificationMethod": "TXT"},
                     timeout=TIMEOUT,
                 )
-                tr = tr_resp.json() if tr_resp.text else {}
-                txt_tok = tr.get("token", "")
-                if not txt_tok and not v2_ok:
-                    sv_err = tr.get("error", {}).get("message")
-                    if sv_err:
-                        v2_err_reason = f"{v2_err_reason} | SiteVer: {sv_err}"
+                vt = vt_resp.json() if vt_resp.text else {}
+                if vt.get("token"):
+                    txt_tokens.append(vt["token"])
+            tr_resp = client.post(
+                "https://www.googleapis.com/siteVerification/v1/token",
+                json={"verificationMethod": "DNS_TXT", "site": {"type": "INET_DOMAIN", "identifier": dom}},
+                timeout=TIMEOUT,
+            )
+            tr = tr_resp.json() if tr_resp.text else {}
+            if tr.get("token") and tr["token"] not in txt_tokens:
+                txt_tokens.append(tr["token"])
+            if not txt_tokens:
+                sv_err = tr.get("error", {}).get("message")
+                reason = f"{v2_err_reason} | SiteVer: {sv_err}" if sv_err else v2_err_reason
+                return {"index": idx, "total": total, "domain": dom, "account": acc, "target": f"TXT ({sub})", "result": reason, "extra": "-", "ok": False}
 
-            if not txt_tok:
-                return {"index": idx, "total": total, "domain": dom, "account": acc, "target": f"TXT ({sub})", "result": v2_err_reason, "extra": "-", "ok": False}
-
-            dns_ok, dns_msg = manage_dns_record(session, zone_id, root, "add_if_missing", "TXT", sub, txt_tok, proxied=False)
-            if sub != "@":
-                manage_dns_record(session, zone_id, root, "add_if_missing", "TXT", "@", txt_tok, proxied=False)
+            dns_ok, dns_msg = True, ""
+            for txt_tok in txt_tokens:
+                ok1, msg1 = manage_dns_record(session, zone_id, root, "add_if_missing", "TXT", sub, txt_tok, proxied=False)
+                if sub != "@":
+                    manage_dns_record(session, zone_id, root, "add_if_missing", "TXT", "@", txt_tok, proxied=False)
+                if not ok1:
+                    dns_ok, dns_msg = False, msg1
 
             if not dns_ok:
                 return {"index": idx, "total": total, "domain": dom, "account": acc, "target": f"TXT ({sub})", "result": f"DNS TXT Failed: {dns_msg}", "extra": "-", "ok": False}
@@ -3109,42 +3112,76 @@ async def bulk_postmaster(
             if wait_sec > 0:
                 time.sleep(wait_sec)
 
-            v_ok = current_state in ("VERIFIED", "OWNER", "TENANT")
-            v2_verified = v_ok
+            v_ok = v2_verified
             err_msg = "Verification Pending"
 
-            if v2_ok and not v2_verified:
-                v2_ver_resp = client.post(f"https://gmailpostmastertools.googleapis.com/v2/domains/{dom}:verify", json={}, timeout=TIMEOUT)
-                v2_ver = v2_ver_resp.json() if v2_ver_resp.text else {}
-                if v2_ver_resp.status_code in (200, 204) and "error" not in v2_ver:
-                    v2_verified = True
+            # Google often cannot see a TXT record a few seconds after it is added.
+            # Re-check with growing pauses (about 1.5 minutes in all) before calling it failed.
+            for pause in (0, 10, 20, 30, 30):
+                if pause:
+                    time.sleep(pause)
+                try:
+                    vr_resp = client.post(
+                        "https://www.googleapis.com/siteVerification/v1/webResource?verificationMethod=DNS_TXT",
+                        json={"site": {"type": "INET_DOMAIN", "identifier": dom}},
+                        timeout=TIMEOUT,
+                    )
+                    vr = vr_resp.json() if vr_resp.text else {}
+                except Exception as vexc:
+                    vr = {"error": {"message": f"Google did not answer ({type(vexc).__name__}); retrying"}}
+                if "id" in vr:
                     v_ok = True
-                else:
-                    err_msg = v2_ver.get("error", {}).get("message") or f"v2 Verify HTTP {v2_ver_resp.status_code}"
-
-            vr_resp = client.post(
-                "https://www.googleapis.com/siteVerification/v1/webResource?verificationMethod=DNS_TXT",
-                json={"site": {"type": "INET_DOMAIN", "identifier": dom}},
-                timeout=TIMEOUT,
-            )
-            vr = vr_resp.json() if vr_resp.text else {}
-            if "id" in vr:
-                v_ok = True
-            elif not v_ok:
+                    break
+                if v_ok:
+                    break
                 err_msg = vr.get("error", {}).get("message") or err_msg
+                retryable = "could not be found" in err_msg or "did not answer" in err_msg
+                if not retryable:
+                    break
+            if not v_ok and "could not be found" in err_msg:
+                err_msg = (
+                    "Google cannot see the TXT record yet (it is added in Cloudflare). "
+                    "Wait 2–5 minutes and click Retry Failed"
+                )
+
+            # Ask Postmaster itself to verify the domain (a few tries, the TXT may still be spreading).
+            pm_err = ""
+            if v2_ok and not v2_verified:
+                for pause in (0, 10, 20):
+                    if pause:
+                        time.sleep(pause)
+                    v2_ver_resp = client.post(
+                        f"{pm_api}/domains/{dom}:verify",
+                        json={"verificationMethod": "TXT"},
+                        timeout=TIMEOUT,
+                    )
+                    v2_ver = v2_ver_resp.json() if v2_ver_resp.text else {}
+                    if v2_ver_resp.status_code in (200, 204) and "error" not in v2_ver:
+                        v2_verified = True
+                        v_ok = True
+                        break
+                    pm_err = v2_ver.get("error", {}).get("message") or f"verify HTTP {v2_ver_resp.status_code}"
 
             if v2_ok and v2_verified:
-                ui_tag, extra_tag = "Verified & Added to Postmaster UI", "Postmaster UI + DNS Verified"
+                ui_tag, extra_tag = "Verified & Added to Postmaster Tools", "Postmaster + DNS Verified"
             elif v2_ok and v_ok:
-                ui_tag, extra_tag = "Added to UI (SiteVerified — Click Verify in UI if Unverified)", "SiteVerified (Check UI)"
+                ui_tag, extra_tag = (
+                    "Added to Postmaster Tools, ownership verified (Postmaster may take a few minutes to show it as verified)",
+                    f"Postmaster verify: {pm_err[:80]}" if pm_err else "Check Postmaster Tools",
+                )
             elif v2_ok:
-                ui_tag, extra_tag = f"Added to UI ({err_msg})", "Pending UI Verify"
+                ui_tag, extra_tag = f"Added to Postmaster Tools ({err_msg})", "Pending Verify"
+            elif v_ok:
+                ui_tag, extra_tag = "Ownership Verified (not added to Postmaster)", f"Postmaster API: {v2_err_reason[:200]}"
             else:
-                ui_tag, extra_tag = f"SiteVerified ({v2_err_reason[:45]})", "DNS Verified"
+                ui_tag, extra_tag = err_msg, "TXT added in Cloudflare"
 
             return {"index": idx, "total": total, "domain": dom, "account": acc, "target": f"TXT ({sub})", "result": ui_tag if v_ok else err_msg, "extra": extra_tag, "ok": v_ok}
         except Exception as exc:
-            return {"index": idx, "total": total, "domain": dom, "account": acc, "target": f"TXT ({sub})", "result": str(exc) or type(exc).__name__, "extra": "-", "ok": False}
+            msg = str(exc) or type(exc).__name__
+            if "googleapis.com" in msg and ("Max retries" in msg or "ResponseError" in msg):
+                msg = "Google is limiting requests right now (too many at once). Wait a minute and click Retry Failed"
+            return {"index": idx, "total": total, "domain": dom, "account": acc, "target": f"TXT ({sub})", "result": msg, "extra": "-", "ok": False}
 
     return sse_response(run_parallel_stream(request, domains, work, concurrency=6))
 
