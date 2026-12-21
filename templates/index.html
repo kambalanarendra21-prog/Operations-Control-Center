@@ -2162,12 +2162,35 @@
     <section id="panel-ses" class="tab-panel hidden space-y-5">
       <div class="cf-cred-bar bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-lg"></div>
 
-      <div class="bg-slate-900 border border-amber-500/35 rounded-2xl p-4 shadow-lg space-y-3">
-        <div class="space-y-2">
-          <span class="block text-xs font-bold uppercase tracking-wider text-amber-400">📨 Saved AWS SES IAM Account</span>
+      <div id="sesAccountsCard" class="bg-slate-900 border border-amber-500/35 rounded-2xl p-4 shadow-lg space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-bold uppercase tracking-wider text-amber-400">📨 AWS SES Accounts</span>
+          <span id="sesT11AccCount" class="font-mono text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300">0 selected</span>
+        </div>
+        <div class="space-y-1.5 relative" id="sesT11AccWrap">
+          <label class="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Run on these SES accounts (tick one or more)</label>
+          <button type="button" id="sesT11AccBtn" onclick="toggleT11SesAccMenu(event)" class="w-full h-9 px-3 rounded-lg bg-slate-950 border border-slate-700 hover:border-amber-500/60 flex items-center justify-between gap-2 text-xs text-slate-100">
+            <span id="sesT11AccLabel" class="truncate font-semibold">Select AWS SES accounts...</span>
+            <span class="text-slate-400 shrink-0">▾</span>
+          </button>
+          <div id="sesT11AccMenu" class="hidden absolute left-0 right-0 top-full mt-1 z-40 rounded-xl bg-slate-900 border border-amber-500/40 shadow-2xl p-2.5 space-y-2">
+            <div class="flex items-center gap-2">
+              <input type="text" id="sesT11AccSearch" oninput="filterT11SesAcc()" placeholder="Search accounts / region..." class="flex-1 min-w-0 h-8 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs text-slate-100" />
+              <button type="button" onclick="selectAllT11SesAcc(true)" class="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 text-[11px] font-semibold">All</button>
+              <button type="button" onclick="selectAllT11SesAcc(false)" class="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-semibold">None</button>
+            </div>
+            <div id="sesT11AccList" class="max-h-64 overflow-y-auto space-y-1 text-xs"></div>
+          </div>
+        </div>
+        <div id="sesT11AccChips" class="flex flex-wrap gap-1.5"></div>
+        <details id="sesT11EditBox" class="rounded-xl border border-slate-800 bg-slate-950/50 px-3 py-2">
+          <summary class="cursor-pointer select-none text-[11px] font-bold text-slate-300">➕ Add / edit a saved SES account</summary>
+          <div class="mt-2.5 space-y-2.5">
+        <div class="space-y-1.5">
+          <label for="sesSavedSelect" class="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Edit saved account</label>
           <select id="sesSavedSelect" onchange="applySavedServiceCred('ses')" class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs font-mono"></select>
         </div>
-        <div class="grid grid-cols-1 md:grid-cols-5 gap-2.5 items-end">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
           <input type="text" id="sesLabelInput" placeholder="SES Account Label" class="h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs" />
           <input type="password" id="sesAccessKeyInput" placeholder="AWS Access Key ID" class="h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs font-mono" />
           <input type="password" id="sesSecretKeyInput" placeholder="AWS Secret Access Key" class="h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs font-mono" />
@@ -2224,6 +2247,9 @@
             <button type="button" onclick="deleteServiceCred('ses')" class="px-3 bg-slate-800 hover:bg-rose-600/80 text-slate-300 rounded-lg text-xs h-9">Del</button>
           </div>
         </div>
+          <p class="text-[10px] text-slate-500">With no account ticked above, the keys typed here are used for the run.</p>
+          </div>
+        </details>
       </div>
 
       <form id="form-ses" onsubmit="event.preventDefault(); runSesTabAction();" class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-5">
@@ -2390,6 +2416,7 @@
                     <tr class="bg-slate-900 text-slate-400 text-[10px] uppercase tracking-wider border-b border-slate-800 whitespace-nowrap sticky top-0 z-10">
                       <th class="py-2 px-2 w-8">Sel</th>
                       <th class="py-2 px-2">#</th>
+                      <th class="ses-inv-acc-col hidden py-2 px-2">SES Account</th>
                       <th class="py-2 px-2">Identity / Domain</th>
                       <th class="py-2 px-2">Type</th>
                       <th class="py-2 px-2">Verification</th>
@@ -2415,6 +2442,7 @@
                   <thead>
                     <tr class="bg-slate-900 text-slate-400 text-[10px] uppercase tracking-wider border-b border-slate-800 whitespace-nowrap sticky top-0 z-10">
                       <th class="py-2 px-2">#</th>
+                      <th class="ses-inv-acc-col hidden py-2 px-2">SES Account</th>
                       <th class="py-2 px-2">Tenant Name</th>
                       <th class="py-2 px-2">Tenant ID</th>
                       <th class="py-2 px-2">Sending</th>
@@ -4764,8 +4792,16 @@
           rightApi.insertBefore(cfBarInRight, rightApi.firstChild);
         }
 
-        splitWrap.appendChild(leftMain);
-        splitWrap.appendChild(rightApi);
+        if (tabId === "ses") {
+          // Tab 11: Cloudflare + SES account cards side by side on top, the form full width below.
+          splitWrap.className = "space-y-5";
+          rightApi.className = "occ-api-top-row grid grid-cols-1 lg:grid-cols-2 gap-4 items-start min-w-0";
+          splitWrap.appendChild(rightApi);
+          splitWrap.appendChild(leftMain);
+        } else {
+          splitWrap.appendChild(leftMain);
+          splitWrap.appendChild(rightApi);
+        }
 
         const fullWidthSlot = panel.querySelector("#results-slot-s3, #results-slot-renew, #results-slot-gws, #results-slot-ses");
         if (fullWidthSlot) {
@@ -5204,6 +5240,9 @@
       });
       if (typeof renderSesMultiAccountSelector === "function") {
         renderSesMultiAccountSelector();
+      }
+      if (typeof renderT11SesAccounts === "function") {
+        renderT11SesAccounts();
       }
     }
 
@@ -6041,21 +6080,121 @@
     let sesInvIpErrors = [];
     let sesInvFetchedKey = "";
     let sesInvAccountRegion = "";
+    let sesInvMulti = false;      // true when the inventory was loaded from more than one SES account
+    let sesInvCsRows = [];        // [{ name, account, d: config-set details }]
+    const sesInvAccCell = r => sesInvMulti ? `<td class="py-1.5 px-2 text-[11px] font-bold text-amber-300 whitespace-nowrap" title="${escapeHtmlS3(r.account_region || "")}">${escapeHtmlS3(r.account || "-")}</td>` : "";
     function sesInvCredsKey() {
-      const c = getSesCredsPayload();
-      return [c.aws_key_id, c.aws_access_key, c.aws_region].join("|");
+      return getT11RunSesAccounts().map(a => `${a.access_key}|${a.region}`).join(",");
     }
     let sesInvSelectedIds = new Set();
     let sesInvSelectedTenants = new Set();
 
     function getSesCredsPayload() {
+      // Keys are sent explicitly. (The saved-list position is a browser index, not a server key id, so it is not sent.)
       return {
-        aws_key_id: document.getElementById("sesSavedSelect")?.value || "",
+        aws_key_id: "",
         aws_access_key: (document.getElementById("sesAccessKeyInput")?.value || "").trim(),
         aws_secret_key: (document.getElementById("sesSecretKeyInput")?.value || "").trim(),
         aws_region: document.getElementById("sesRegionInput")?.value || "us-east-1"
       };
     }
+
+    // ---- Tab 11: pick one or more saved SES accounts to run on ----
+    const T11_SES_CHECK_KEY = "occ_ses_t11_checked";
+    function t11SesSaved() {
+      try { return JSON.parse(localStorage.getItem("occ_ses_accounts") || "[]"); } catch { return []; }
+    }
+    function t11SesCheckedMap() {
+      try { return JSON.parse(localStorage.getItem(T11_SES_CHECK_KEY) || "null"); } catch { return null; }
+    }
+    function renderT11SesAccounts() {
+      const box = document.getElementById("sesT11AccList");
+      if (!box) return;
+      const list = t11SesSaved();
+      const map = t11SesCheckedMap();
+      const selIdx = Number(localStorage.getItem("occ_sel_ses") || 0);
+      box.innerHTML = list.length ? list.map((a, i) => {
+        const reg = normalizeSesRegion(a.region);
+        const lbl = (a.label || "").trim() || `SES #${i + 1}`;
+        const fp = getAccountFingerprint("ses", a);
+        // First use (or a newly saved account): tick the account picked in "Edit saved account".
+        const on = map && Object.prototype.hasOwnProperty.call(map, fp) ? Boolean(map[fp]) : i === selIdx;
+        return `<label data-search="${escapeHtmlS3((lbl + " " + reg).toLowerCase())}" class="t11-acc-row flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-800 hover:border-amber-500/40 cursor-pointer">
+          <span class="flex items-center gap-2 min-w-0"><input type="checkbox" value="${i}" ${on ? "checked" : ""} class="t11-acc-cb rounded shrink-0" onchange="onT11SesAccChange()" /><span class="font-bold text-slate-100 truncate">${escapeHtmlS3(lbl)}</span></span>
+          <span class="font-mono text-[10px] px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">${escapeHtmlS3(reg)}</span>
+        </label>`;
+      }).join("") : `<div class="text-slate-400 text-xs py-2 px-1">No saved SES accounts yet. Add one with "Add / edit a saved SES account".</div>`;
+      const ed = document.getElementById("sesT11EditBox");
+      if (ed && !list.length) ed.open = true;
+      updateT11SesAccSummary();
+    }
+    function getT11CheckedSesAccounts() {
+      const list = t11SesSaved();
+      const seen = new Set();
+      const out = [];
+      document.querySelectorAll("#sesT11AccList .t11-acc-cb:checked").forEach(cb => {
+        const a = list[Number(cb.value)];
+        if (!a || !a.access_key) return;
+        const reg = normalizeSesRegion(a.region);
+        const k = `${a.access_key.trim()}|${reg}`;
+        if (seen.has(k)) return;
+        seen.add(k);
+        out.push({ label: (a.label || "").trim() || "SES", access_key: a.access_key.trim(), secret_key: (a.secret_key || "").trim(), region: reg });
+      });
+      return out;
+    }
+    // Accounts a Tab 11 run uses: the ticked saved accounts, or the keys typed in the edit box when none is ticked.
+    function getT11RunSesAccounts() {
+      const ticked = getT11CheckedSesAccounts();
+      if (ticked.length) return ticked;
+      const c = getSesCredsPayload();
+      return [{
+        label: (document.getElementById("sesLabelInput")?.value || "").trim() || "Typed keys",
+        access_key: c.aws_access_key, secret_key: c.aws_secret_key, region: normalizeSesRegion(c.aws_region)
+      }];
+    }
+    function updateT11SesAccSummary() {
+      const list = t11SesSaved();
+      const acc = getT11CheckedSesAccounts();
+      const lbl = document.getElementById("sesT11AccLabel");
+      const cnt = document.getElementById("sesT11AccCount");
+      const chips = document.getElementById("sesT11AccChips");
+      if (cnt) cnt.textContent = `${acc.length} of ${list.length} selected`;
+      if (lbl) {
+        lbl.textContent = !list.length ? "No saved SES accounts"
+          : !acc.length ? "None ticked: the typed keys below are used"
+          : acc.length === 1 ? `${acc[0].label} (${acc[0].region})`
+          : `${acc.length} accounts: ${acc.slice(0, 2).map(a => a.label).join(", ")}${acc.length > 2 ? ` +${acc.length - 2} more` : ""}`;
+      }
+      if (chips) chips.innerHTML = acc.map(a => `<span class="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-bold">${escapeHtmlS3(a.label)} <span class="font-mono font-normal">${escapeHtmlS3(a.region)}</span></span>`).join("");
+    }
+    window.onT11SesAccChange = function () {
+      const list = t11SesSaved();
+      const map = {};
+      document.querySelectorAll("#sesT11AccList .t11-acc-cb").forEach(cb => {
+        const a = list[Number(cb.value)];
+        if (a) map[getAccountFingerprint("ses", a)] = cb.checked;
+      });
+      localStorage.setItem(T11_SES_CHECK_KEY, JSON.stringify(map));
+      updateT11SesAccSummary();
+    };
+    window.toggleT11SesAccMenu = function (ev) {
+      if (ev) ev.stopPropagation();
+      document.getElementById("sesT11AccMenu")?.classList.toggle("hidden");
+    };
+    window.filterT11SesAcc = function () {
+      const q = (document.getElementById("sesT11AccSearch")?.value || "").trim().toLowerCase();
+      document.querySelectorAll("#sesT11AccList .t11-acc-row").forEach(r => r.classList.toggle("hidden", Boolean(q) && !(r.dataset.search || "").includes(q)));
+    };
+    window.selectAllT11SesAcc = function (on) {
+      document.querySelectorAll("#sesT11AccList .t11-acc-row:not(.hidden) .t11-acc-cb").forEach(cb => { cb.checked = Boolean(on); });
+      onT11SesAccChange();
+    };
+    document.addEventListener("click", ev => {
+      const wrap = document.getElementById("sesT11AccWrap");
+      const menu = document.getElementById("sesT11AccMenu");
+      if (wrap && menu && !menu.classList.contains("hidden") && !wrap.contains(ev.target)) menu.classList.add("hidden");
+    });
 
     function syncSesInvSelectedCounts() {
       const b1 = document.getElementById("btnDelSesSelectedIds");
@@ -6074,10 +6213,11 @@
       const tf = document.getElementById("sesInvTenantFilter")?.value || "all";
       const q = (document.getElementById("sesInvSearchInput")?.value || "").trim().toLowerCase();
       return sesInvIdentities.filter(row => {
-        if (tf === "__none__" && (row.tenants || []).length > 0) return false;
-        if (tf !== "all" && tf !== "__none__" && !(row.tenants || []).includes(tf)) return false;
+        if (tf.startsWith("acc:")) { if (row.account !== tf.slice(4)) return false; }
+        else if (tf === "__none__" && (row.tenants || []).length > 0) return false;
+        else if (tf !== "all" && tf !== "__none__" && !(row.tenants || []).includes(tf)) return false;
         if (!q) return true;
-        return row.identity.toLowerCase().includes(q) || (row.tenants || []).some(t => t.toLowerCase().includes(q));
+        return row.identity.toLowerCase().includes(q) || (row.tenants || []).some(t => t.toLowerCase().includes(q)) || String(row.account || "").toLowerCase().includes(q);
       });
     }
 
@@ -6135,7 +6275,7 @@
       box.classList.remove("hidden");
       const rows = getFilteredSesIdentities();
       if (!rows.length) {
-        tbody.innerHTML = `<tr><td colspan="11" class="py-4 px-3 text-center text-xs text-slate-400">No identities match this filter.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="${sesInvMulti ? 12 : 11}" class="py-4 px-3 text-center text-xs text-slate-400">No identities match this filter.</td></tr>`;
         syncSesInvSelectedCounts();
         return;
       }
@@ -6151,6 +6291,7 @@
           <tr class="border-b border-slate-800 hover:bg-slate-800/40">
             <td class="py-1.5 px-2"><input type="checkbox" ${chk} onchange="toggleSesInvIdentity('${escapeHtmlS3(r.identity)}', this.checked)" class="rounded" /></td>
             <td class="py-1.5 px-2 font-mono text-[11px] text-slate-400">${idx + 1}</td>
+            ${sesInvAccCell(r)}
             <td class="py-1.5 px-2 font-mono text-[11px] font-semibold text-sky-300 whitespace-nowrap">${escapeHtmlS3(r.identity)}</td>
             <td class="py-1.5 px-2 text-[11px] text-slate-300 whitespace-nowrap">${escapeHtmlS3(r.type || "DOMAIN")}</td>
             <td class="py-1.5 px-2 whitespace-nowrap">${vBadge}</td>
@@ -6175,7 +6316,7 @@
     // Domain-wise CSV of everything fetched (all identities, not just the filtered view).
     window.downloadSesInventoryCsv = function () {
       if (!sesInvIdentities.length) { alert("Fetch the SES inventory first."); return; }
-      const head = ["Domain / Identity", "Type", "Verification", "Sending", "DKIM Status", "MAIL FROM Domain", "MAIL FROM Status",
+      const head = ["SES Account", "Domain / Identity", "Type", "Verification", "Sending", "DKIM Status", "MAIL FROM Domain", "MAIL FROM Status",
         "Tenant(s)", "Config Set (identity default)", "Tenant Config Set(s)", "Config Set Source", "IP Pool", "Sending IPs", "IP Mode", "Region", "Lookup Error"];
       const q = v => {
         let s = String(v ?? "");
@@ -6184,10 +6325,10 @@
       };
       const region = sesInvAccountRegion || "";
       const lines = [head.map(q).join(",")].concat(sesInvIdentities.map(r => [
-        r.identity, r.type, r.verification_status, r.sending_enabled ? "Enabled" : "Disabled", r.dkim_status,
+        r.account || "", r.identity, r.type, r.verification_status, r.sending_enabled ? "Enabled" : "Disabled", r.dkim_status,
         r.mail_from_domain, r.mail_from_status, (r.tenants || []).join("; "), r.config_set,
         (r.tenant_config_sets || []).join("; "), r.config_set_source, r.ip_pool, (r.ips || []).join("; "),
-        r.ip_mode, region, r.detail_error
+        r.ip_mode, r.account_region || region, r.detail_error
       ].map(q).join(",")));
       const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
       const a = document.createElement("a");
@@ -6216,6 +6357,7 @@
         return `
           <tr class="border-b border-slate-800 hover:bg-slate-800/40">
             <td class="py-1.5 px-2 font-mono text-[11px] text-slate-400">${idx + 1}</td>
+            ${sesInvAccCell(t)}
             <td class="py-1.5 px-2 font-mono text-[11px] font-bold text-purple-300">${escapeHtmlS3(t.tenant_name)}</td>
             <td class="py-1.5 px-2 font-mono text-[10px] text-slate-400">${escapeHtmlS3(t.tenant_id || "-")}</td>
             <td class="py-1.5 px-2 text-[11px] text-emerald-300">${escapeHtmlS3(t.sending_status || "ENABLED")}</td>
@@ -6238,14 +6380,15 @@
         return;
       }
       box.classList.remove("hidden");
-      const byName = new Map(sesInvConfigSetDetails.map(d => [d.name, d]));
-      const rows = sesInvConfigSets.map((name, idx) => {
-        const d = byName.get(name) || { name };
+      const rows = sesInvCsRows.map((cr, idx) => {
+        const name = cr.name;
+        const d = cr.d || { name };
         const evs = (d.event_destinations || []).map(e => `${escapeHtmlS3(e.name)} → ${escapeHtmlS3(e.target)}${e.enabled ? "" : " (off)"}`).join("<br>");
         const ips = (d.ips || []).length ? (d.ips || []).map(escapeHtmlS3).join(", ") : `<span class="text-slate-500">${escapeHtmlS3(d.ip_mode || "Shared AWS IPs")}</span>`;
         return `
           <tr class="border-b border-slate-800/70 hover:bg-slate-900/60 align-top">
             <td class="py-1.5 px-2 font-mono text-[11px] text-slate-400">${idx + 1}</td>
+            ${sesInvAccCell(cr)}
             <td class="py-1.5 px-2 font-mono text-[11px] font-bold text-emerald-300">${escapeHtmlS3(name)}${d.error ? `<div class="text-rose-300 font-normal">${escapeHtmlS3(d.error)}</div>` : ""}</td>
             <td class="py-1.5 px-2 text-[11px] ${d.sending_enabled === false ? "text-rose-300" : "text-emerald-300"}">${d.sending_enabled === false ? "PAUSED" : "ENABLED"}</td>
             <td class="py-1.5 px-2 font-mono text-[11px] text-cyan-300">${escapeHtmlS3(d.sending_pool || "(shared)")}</td>
@@ -6259,7 +6402,7 @@
       list.innerHTML = `
         <table class="w-full text-left border-collapse text-xs">
           <thead><tr class="bg-slate-900 text-slate-400 text-[10px] uppercase tracking-wider border-b border-slate-800 whitespace-nowrap sticky top-0 z-10">
-            <th class="py-2 px-2">#</th><th class="py-2 px-2">Config Set</th><th class="py-2 px-2">Sending</th><th class="py-2 px-2">IP Pool</th>
+            <th class="py-2 px-2">#</th>${sesInvMulti ? `<th class="py-2 px-2">SES Account</th>` : ""}<th class="py-2 px-2">Config Set</th><th class="py-2 px-2">Sending</th><th class="py-2 px-2">IP Pool</th>
             <th class="py-2 px-2">Sending IPs</th><th class="py-2 px-2">TLS</th><th class="py-2 px-2">Tracking Domain</th><th class="py-2 px-2">Reputation</th><th class="py-2 px-2">Event Destinations</th>
           </tr></thead>
           <tbody>${rows}</tbody>
@@ -6278,25 +6421,26 @@
         ? "No dedicated IPs or IP pools in this region. All mail is sent from AWS SES shared IPs."
         : "Config sets with no IP pool send from AWS SES shared IPs. Managed pools' IPs are chosen by AWS and are not listed.") + errs;
       const pools = document.getElementById("sesInvPoolsList");
-      if (pools) pools.innerHTML = sesInvIpPools.map(p => `<span class="px-2.5 py-1 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 font-mono">${escapeHtmlS3(p.name)} · ${escapeHtmlS3(p.scaling_mode)} · ${p.ip_count} IP${p.ip_count === 1 ? "" : "s"}${(p.config_sets || []).length ? ` · used by ${p.config_sets.map(escapeHtmlS3).join(", ")}` : ""}</span>`).join("");
+      if (pools) pools.innerHTML = sesInvIpPools.map(p => `<span class="px-2.5 py-1 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 font-mono">${sesInvMulti ? `<b class="font-sans text-amber-300">${escapeHtmlS3(p.account)}</b> · ` : ""}${escapeHtmlS3(p.name)} · ${escapeHtmlS3(p.scaling_mode)} · ${p.ip_count} IP${p.ip_count === 1 ? "" : "s"}${(p.config_sets || []).length ? ` · used by ${p.config_sets.map(escapeHtmlS3).join(", ")}` : ""}</span>`).join("");
       const wrap = document.getElementById("sesInvIpsTableWrap");
       if (!wrap) return;
       if (!sesInvDedicatedIps.length) { wrap.classList.add("hidden"); wrap.innerHTML = ""; return; }
       wrap.classList.remove("hidden");
-      const poolCs = new Map(sesInvIpPools.map(p => [p.name, p.config_sets || []]));
+      const poolCs = new Map(sesInvIpPools.map(p => [`${p.account || ""}|${p.name}`, p.config_sets || []]));
       wrap.innerHTML = `
         <table class="w-full text-left border-collapse text-xs">
           <thead><tr class="bg-slate-900 text-slate-400 text-[10px] uppercase tracking-wider border-b border-slate-800 whitespace-nowrap sticky top-0 z-10">
-            <th class="py-2 px-2">#</th><th class="py-2 px-2">IP Address</th><th class="py-2 px-2">IP Pool</th><th class="py-2 px-2">Warm-up</th><th class="py-2 px-2">Warm-up %</th><th class="py-2 px-2">Config Sets Using It</th>
+            <th class="py-2 px-2">#</th>${sesInvMulti ? `<th class="py-2 px-2">SES Account</th>` : ""}<th class="py-2 px-2">IP Address</th><th class="py-2 px-2">IP Pool</th><th class="py-2 px-2">Warm-up</th><th class="py-2 px-2">Warm-up %</th><th class="py-2 px-2">Config Sets Using It</th>
           </tr></thead>
           <tbody>${sesInvDedicatedIps.map((ip, i) => `
             <tr class="border-b border-slate-800/70 hover:bg-slate-900/60">
               <td class="py-1.5 px-2 font-mono text-[11px] text-slate-400">${i + 1}</td>
+              ${sesInvAccCell(ip)}
               <td class="py-1.5 px-2 font-mono text-[11px] font-bold text-cyan-300">${escapeHtmlS3(ip.ip)}</td>
               <td class="py-1.5 px-2 font-mono text-[11px] text-slate-200">${escapeHtmlS3(ip.pool || "-")}</td>
               <td class="py-1.5 px-2 text-[11px] ${ip.warmup_status === "DONE" ? "text-emerald-300" : "text-amber-300"}">${escapeHtmlS3(ip.warmup_status)}</td>
               <td class="py-1.5 px-2 font-mono text-[11px] text-slate-200">${ip.warmup_percentage ?? "-"}${ip.warmup_percentage != null ? "%" : ""}</td>
-              <td class="py-1.5 px-2 font-mono text-[11px] text-slate-300">${(poolCs.get(ip.pool) || []).map(escapeHtmlS3).join(", ") || "-"}</td>
+              <td class="py-1.5 px-2 font-mono text-[11px] text-slate-300">${(poolCs.get(`${ip.account || ""}|${ip.pool}`) || []).map(escapeHtmlS3).join(", ") || "-"}</td>
             </tr>`).join("")}</tbody>
         </table>`;
     }
@@ -6310,47 +6454,87 @@
       if (btn) { btn.disabled = true; btn.textContent = "⏳ Fetching SES Inventory..."; }
       if (badge) badge.textContent = "Loading SES domains, tenants & config sets...";
       try {
-        const res = await fetch("/api/ses/inventory", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(getSesCredsPayload())
-        });
-        const data = await parseApiResponse(res);
-        if (!data || !data.ok) {
-          if (badge) badge.textContent = `Error: ${data?.error || "Fetch failed"}`;
-          document.getElementById("results-slot-ses").innerHTML = `<div class="rounded-2xl p-4 bg-rose-500/10 border border-rose-500/35 text-rose-300 text-xs font-mono">${escapeHtmlS3(data?.error || "Failed to fetch SES inventory")}</div>`;
+        const accounts = getT11RunSesAccounts();
+        if (!accounts.some(a => a.access_key && a.secret_key)) {
+          if (badge) badge.textContent = "Tick a saved SES account (or type AWS keys) first";
           return;
         }
-        sesInvIdentities = Array.isArray(data.identities) ? data.identities : [];
-        sesInvTenants = Array.isArray(data.tenants) ? data.tenants : [];
-        sesInvConfigSets = Array.isArray(data.configuration_sets) ? data.configuration_sets : [];
-        sesInvConfigSetDetails = Array.isArray(data.configuration_set_details) ? data.configuration_set_details : [];
-        sesInvIpPools = Array.isArray(data.ip_pools) ? data.ip_pools : [];
-        sesInvDedicatedIps = Array.isArray(data.dedicated_ips) ? data.dedicated_ips : [];
-        sesInvIpErrors = Array.isArray(data.ip_errors) ? data.ip_errors : [];
-        sesInvFetchedKey = sesInvCredsKey();
-        sesInvSelectedIds.clear();
-        sesInvSelectedTenants.clear();
+        const ids = [], tens = [], csRows = [], pools = [], dips = [], ipErrs = [], accInfo = [];
+        for (let i = 0; i < accounts.length; i++) {
+          const a = accounts[i];
+          if (btn && accounts.length > 1) btn.textContent = `⏳ ${i + 1}/${accounts.length}: ${a.label}...`;
+          if (badge && accounts.length > 1) badge.textContent = `Loading account ${i + 1} of ${accounts.length}: ${a.label}...`;
+          let data;
+          try {
+            const res = await fetch("/api/ses/inventory", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ aws_key_id: "", aws_access_key: a.access_key, aws_secret_key: a.secret_key, aws_region: a.region })
+            });
+            data = await parseApiResponse(res);
+          } catch (e) {
+            data = { ok: false, error: e.message };
+          }
+          if (!data || !data.ok) {
+            accInfo.push({ label: a.label, region: a.region, error: data?.error || "Fetch failed" });
+            continue;
+          }
+          const tag = o => ({ ...o, account: a.label, account_region: a.region });
+          (data.identities || []).forEach(x => ids.push(tag(x)));
+          (data.tenants || []).forEach(x => tens.push(tag(x)));
+          const det = new Map((data.configuration_set_details || []).map(d => [d.name, d]));
+          (data.configuration_sets || []).forEach(n => csRows.push({ name: n, account: a.label, d: det.get(n) || { name: n } }));
+          (data.ip_pools || []).forEach(x => pools.push(tag(x)));
+          (data.dedicated_ips || []).forEach(x => dips.push(tag(x)));
+          (data.ip_errors || []).forEach(e => ipErrs.push(accounts.length > 1 ? `${a.label}: ${e}` : e));
+          accInfo.push({ ...(data.account || {}), label: a.label, region: (data.account || {}).region || a.region });
+        }
 
-        const acc = data.account || {};
-        sesInvAccountRegion = acc.region || "";
         const bar = document.getElementById("sesInvAccountBar");
         if (bar) {
           bar.classList.remove("hidden");
-          bar.innerHTML = `
-            <span class="px-2.5 py-1 rounded-full font-bold ${acc.production ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40" : "bg-amber-500/20 text-amber-300 border border-amber-500/40"}">${acc.production ? "✅ Production" : "⚠ Sandbox"} (${escapeHtmlS3(acc.region || "")})</span>
-            <span class="px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 text-slate-200 font-mono">24h Quota: ${acc.sent_last_24h ?? 0} / ${acc.max_24h_send ?? 0}</span>
-            <span class="px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 text-slate-200 font-mono">Max Rate: ${acc.max_send_rate ?? 0}/s</span>
-            <span class="px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 text-sky-300 font-mono">Status: ${escapeHtmlS3(acc.enforcement_status || "-")}</span>`;
+          bar.innerHTML = accInfo.map(acc => {
+            const name = accounts.length > 1 ? `<span class="font-bold text-slate-100 mr-1">${escapeHtmlS3(acc.label)}</span>` : "";
+            if (acc.error) {
+              return `<div class="flex flex-wrap items-center gap-2 w-full">${name}<span class="px-2.5 py-1 rounded-full bg-rose-500/15 border border-rose-500/40 text-rose-300 font-mono">❌ ${escapeHtmlS3(acc.region)}: ${escapeHtmlS3(acc.error)}</span></div>`;
+            }
+            return `<div class="flex flex-wrap items-center gap-2 w-full">${name}
+              <span class="px-2.5 py-1 rounded-full font-bold ${acc.production ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40" : "bg-amber-500/20 text-amber-300 border border-amber-500/40"}">${acc.production ? "✅ Production" : "⚠ Sandbox"} (${escapeHtmlS3(acc.region || "")})</span>
+              <span class="px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 text-slate-200 font-mono">24h Quota: ${acc.sent_last_24h ?? 0} / ${acc.max_24h_send ?? 0}</span>
+              <span class="px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 text-slate-200 font-mono">Max Rate: ${acc.max_send_rate ?? 0}/s</span>
+              <span class="px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 text-sky-300 font-mono">Status: ${escapeHtmlS3(acc.enforcement_status || "-")}</span></div>`;
+          }).join("");
         }
+        const okAcc = accInfo.filter(x => !x.error);
+        if (!okAcc.length) {
+          if (badge) badge.textContent = `Error: ${accInfo[0]?.error || "Fetch failed"}`;
+          return;
+        }
+
+        sesInvMulti = accounts.length > 1;
+        sesInvIdentities = ids;
+        sesInvTenants = tens;
+        sesInvCsRows = csRows;
+        sesInvConfigSets = csRows.map(r => r.name);
+        sesInvConfigSetDetails = csRows.map(r => ({ ...r.d, account: r.account }));
+        sesInvIpPools = pools;
+        sesInvDedicatedIps = dips;
+        sesInvIpErrors = ipErrs;
+        sesInvFetchedKey = sesInvCredsKey();
+        sesInvSelectedIds.clear();
+        sesInvSelectedTenants.clear();
+        sesInvAccountRegion = okAcc.length === 1 ? (okAcc[0].region || "") : "multi-account";
+        document.querySelectorAll(".ses-inv-acc-col").forEach(th => th.classList.toggle("hidden", !sesInvMulti));
 
         const tSel = document.getElementById("sesInvTenantFilter");
         if (tSel) {
-          tSel.innerHTML = `<option value="all">All Tenants (${sesInvIdentities.length})</option><option value="__none__">No Tenant Assigned</option>` +
-            sesInvTenants.map(t => `<option value="${escapeHtmlS3(t.tenant_name)}">${escapeHtmlS3(t.tenant_name)} (${t.resources_count})</option>`).join("");
+          const accOpts = sesInvMulti ? okAcc.map(x => `<option value="acc:${escapeHtmlS3(x.label)}">Account: ${escapeHtmlS3(x.label)} (${ids.filter(r => r.account === x.label).length})</option>`).join("") : "";
+          tSel.innerHTML = `<option value="all">All ${sesInvMulti ? "Accounts & " : ""}Tenants (${sesInvIdentities.length})</option>${accOpts}<option value="__none__">No Tenant Assigned</option>` +
+            sesInvTenants.map(t => `<option value="${escapeHtmlS3(t.tenant_name)}">${sesInvMulti ? `${escapeHtmlS3(t.account)} / ` : ""}${escapeHtmlS3(t.tenant_name)} (${t.resources_count})</option>`).join("");
         }
 
-        if (badge) badge.textContent = `${sesInvIdentities.length} identities • ${sesInvTenants.length} tenants • ${sesInvConfigSets.length} config sets • ${sesInvDedicatedIps.length} dedicated IPs`;
+        const failedCnt = accInfo.length - okAcc.length;
+        if (badge) badge.textContent = `${sesInvMulti ? `${okAcc.length} accounts • ` : ""}${sesInvIdentities.length} identities • ${sesInvTenants.length} tenants • ${sesInvConfigSets.length} config sets • ${sesInvDedicatedIps.length} dedicated IPs${failedCnt ? ` • ${failedCnt} account(s) failed` : ""}`;
         renderSesInvIdentitiesTable();
         renderSesInvTenantsTable();
         renderSesInvConfigSets();
@@ -7255,6 +7439,7 @@
       const activeToks = getActiveCfTokens();
       const tokens = inlineTok ? [inlineTok, ...activeToks.filter(t => t !== inlineTok)] : activeToks;
       const primaryToken = tokens[0] || "";
+      let sesRuns = [null];   // Tab 11: one run per selected AWS SES account
       const payload = {
         token: primaryToken,
         tokens: tokens,
@@ -7334,10 +7519,17 @@
       if (tabId === "dyna") {
         payload.dynadot_key = (document.getElementById("dynaApiKeyInput")?.value || "").trim();
       } else if (tabId === "ses") {
-        payload.aws_access_key = (document.getElementById("sesAccessKeyInput")?.value || "").trim();
-        payload.aws_secret_key = (document.getElementById("sesSecretKeyInput")?.value || "").trim();
-        payload.aws_region = document.getElementById("sesRegionInput")?.value || "us-east-1";
-        if (payload.ses_mode === "delete_domains" && !confirm("Confirm permanent deletion of these domains from Amazon SES?")) return;
+        sesRuns = getT11RunSesAccounts();
+        if (!sesRuns.some(a => a.access_key && a.secret_key)) {
+          alert("Tick a saved AWS SES account (or type AWS keys in 'Add / edit a saved SES account') first.");
+          return;
+        }
+        payload.aws_key_id = "";
+        payload.aws_access_key = sesRuns[0].access_key;
+        payload.aws_secret_key = sesRuns[0].secret_key;
+        payload.aws_region = sesRuns[0].region;
+        const accTxt = sesRuns.map(a => `${a.label} (${a.region})`).join(", ");
+        if (payload.ses_mode === "delete_domains" && !confirm(`Confirm permanent deletion of these domains from Amazon SES in ${sesRuns.length} account(s): ${accTxt}?`)) return;
       } else if (tabId === "pm") {
         payload.google_oauth_token = (document.getElementById("pmTokenInput")?.value || "").trim();
       } else if (tabId === "ysh") {
@@ -7355,6 +7547,16 @@
         return readApiResponseLive(r, row => updateLiveProgress(tabId, row));
       };
       try {
+        const multiRun = sesRuns.length > 1;
+        const allRows = [];
+        for (let ri = 0; ri < sesRuns.length; ri++) {
+        const runAcc = sesRuns[ri];
+        if (runAcc) {
+          payload.aws_access_key = runAcc.access_key;
+          payload.aws_secret_key = runAcc.secret_key;
+          payload.aws_region = runAcc.region;
+          if (btn && multiRun) btn.textContent = `⏳ Account ${ri + 1}/${sesRuns.length}: ${runAcc.label}...`;
+        }
         let res = await fetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -7378,6 +7580,11 @@
           if (payload.delete_csv_json) {
             retryFd.append("delete_csv_json", payload.delete_csv_json);
           }
+          if (runAcc) {
+            retryFd.append("aws_access_key", runAcc.access_key);
+            retryFd.append("aws_secret_key", runAcc.secret_key);
+            retryFd.append("aws_region", runAcc.region);
+          }
           res = await fetch(endpoint, { method: "POST", body: retryFd });
           data = await readLive(res);
         }
@@ -7385,12 +7592,21 @@
         if (!data.ok) {
           finishLiveProgress(tabId, true);
           const errMsg = data.error || (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail || data)) || "Operation failed.";
+          if (multiRun) {
+            // Keep going with the other SES accounts; show this account's failure as a result row.
+            allRows.push({ domain: "(whole batch)", ok: false, account: `${runAcc.label} (${runAcc.region})`, detail: errMsg });
+            continue;
+          }
           alert(errMsg);
           return;
         }
         const lp = LIVE_PROGRESS[tabId];
         finishLiveProgress(tabId, Boolean(lp && lp.done < lp.total));
-        renderTabResults(tabId, `${tabId.toUpperCase()} Batch`, endpoint, data.results || []);
+        (data.results || []).forEach(r => {
+          allRows.push(multiRun ? { ...r, account: r.account ? `${runAcc.label} • ${r.account}` : `${runAcc.label} (${runAcc.region})` } : r);
+        });
+        }
+        renderTabResults(tabId, `${tabId.toUpperCase()} Batch${multiRun ? ` (${sesRuns.length} SES accounts)` : ""}`, endpoint, allRows);
       } catch (err) {
         finishLiveProgress(tabId, true);
         alert("Request error: " + err.message);
@@ -14448,9 +14664,9 @@
           // STEP 1 — Save AWS SES & Cloudflare Keys
           [
             "Your IAM user needs Amazon SES permissions, e.g. **AmazonSESFullAccess**, or the `OCC-SES-VDM-Reports-Policy` JSON in **🔑 2. How to Create API Keys**. Deleting also uses `sts:GetCallerIdentity` to detach tenants.",
-            "In **📨 Saved AWS SES IAM Account**, type an **SES Account Label**, paste the **AWS Access Key ID** and **AWS Secret Access Key**, and pick the region.",
+            "In the **📨 AWS SES Accounts** card at the top, open **➕ Add / edit a saved SES account**, type an **SES Account Label**, paste the **AWS Access Key ID** and **AWS Secret Access Key**, and pick the region.",
             "The region matters: SES identities live in one region. Pick the region you send from (e.g. `us-east-1`). A domain enrolled in `us-east-2` shows **Not Enrolled in This SES Region** when you check `us-east-1`.",
-            "Click **Save**. Pick saved accounts from the dropdown at the top right of the card; **Del** removes one.",
+            "Click **Save**. Then tick one or more accounts in **Run on these SES accounts**: Fetch, Enroll, Check Status and Delete run once per ticked account, and every result row shows its SES account. **Del** removes the account picked in **Edit saved account**.",
             "Accounts saved here are shared with **Tab 17 SES Reports**, and accounts added there appear here.",
             "In the **☁️ Cloudflare Account & API Token** card, select the account that holds the domains' DNS. Tab 11 uses **one** Cloudflare token per run (the first one when **All Saved Cloudflare Accounts** is selected), so pick the exact account.",
             "The token needs **DNS Edit** on those zones. Cloudflare is needed for **Enroll** and for **Delete** with DNS cleanup; **Check Status** and **Fetch** only use the AWS keys."
