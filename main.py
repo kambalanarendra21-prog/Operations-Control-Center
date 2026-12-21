@@ -17516,6 +17516,16 @@ BL_IP_LISTS_EXTRA = [
      "codes": {"127.0.0.1": "Network listed (range around this IP)", "127.0.0.2": "Network listed (range around this IP)"}},
     {"id": "pedantic", "name": "Pedantic Spam", "zone": "spam.pedantic.org", "delist": "http://pedantic.org/"},
     {"id": "ircbl", "name": "IRCBL", "zone": "rbl.ircbl.org", "delist": "http://www.ircbl.org/"},
+    {"id": "cbl", "name": "CBL (Abuseat)", "zone": "cbl.abuseat.org", "delist": "https://check.spamhaus.org/",
+     "codes": {"127.0.0.2": "Infected / botnet sending (CBL)"}},
+    {"id": "dan_tor", "name": "DAN Tor", "zone": "tor.dan.me.uk", "delist": "https://www.dan.me.uk/dnsbl",
+     "codes": {"127.0.0.100": "Tor network node"}},
+    {"id": "dan_torexit", "name": "DAN Tor Exit", "zone": "torexit.dan.me.uk", "delist": "https://www.dan.me.uk/dnsbl",
+     "codes": {"127.0.0.100": "Tor exit node"}},
+    {"id": "abuse_ro_pbl", "name": "Abuse.ro PBL", "zone": "pbl.abuse.ro", "delist": "https://abuse.ro/",
+     "codes": {"127.0.0.9": "Policy list: dynamic / end-user IP range"}},
+    {"id": "servicesnet", "name": "ServicesNet (Korea)", "zone": "korea.services.net", "delist": "http://korea.services.net/",
+     "codes": {"127.0.0.2": "IP is in Korean address space (country list, not a spam report)"}},
 ]
 for _l in BL_IP_LISTS_EXTRA:
     _l.setdefault("codes", {})
