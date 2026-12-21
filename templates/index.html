@@ -3455,6 +3455,68 @@
         </button>
       </form>
 
+      <!-- IP Blocklist Check: paste IPs / CIDR ranges and check them directly -->
+      <div id="ipblCard" class="w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+          <div class="min-w-0">
+            <h3 class="text-base font-bold text-cyan-300">🌐 IP Blocklist Check</h3>
+            <p class="text-xs text-slate-400 mt-0.5">Paste sending / server IPs (or ranges like <span class="font-mono">203.0.113.0/24</span>) to see which IP blocklists list them, why, and where to request delisting. Reverse DNS (PTR) is shown for each IP.</p>
+          </div>
+          <span class="font-mono text-[11px] font-bold px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 shrink-0">6 IP Blocklists • Sender Score • PTR • Up to 2048 IPs</span>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <label for="ipblInput" class="text-xs font-bold uppercase tracking-wider text-slate-300 truncate">IPs to Check (one per line, comma-separated, or CIDR up to /22)</label>
+            <span id="ipblCount" class="font-mono text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 shrink-0">0 IPs</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <button type="button" onclick="ipblLoadFromDomainResults()" title="IPs found by the domain check above (website + mail servers)" class="font-semibold px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-rose-300 whitespace-nowrap">📥 IPs from Domain Check</button>
+            <button type="button" onclick="ipblLoadFromSes()" title="Dedicated IPs fetched in Tab 11 (Fetch Current SES Domains...)" class="font-semibold px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 whitespace-nowrap">📥 SES Dedicated IPs (Tab 11)</button>
+            <button type="button" onclick="document.getElementById('ipblInput').value=''; ipblSyncCount();" class="font-semibold px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 whitespace-nowrap">Clear</button>
+          </div>
+        </div>
+        <textarea id="ipblInput" rows="5" oninput="ipblSyncCount()" placeholder="198.51.100.23&#10;203.0.113.10, 203.0.113.11&#10;192.0.2.0/28" class="w-full min-w-0 bg-slate-950 border border-slate-700 rounded-xl p-3 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"></textarea>
+        <div class="text-[11px] text-slate-400">Checked against: Spamhaus ZEN (SBL / CSS / XBL / PBL) • SpamCop • Barracuda BRBL • PSBL • UCEPROTECT L1 • Mailspike. Spamhaus PBL on its own is a policy note, not a spam listing. Private IPs (10.x, 192.168.x…) are skipped.</div>
+        <button type="button" id="ipblRunBtn" onclick="runIpBlocklistCheck()" class="keep-white w-full py-3 rounded-xl font-extrabold text-sm text-white shadow-lg transition hover:opacity-95" style="background: linear-gradient(90deg, #0891b2, #6366f1);">
+          🌐 Check IP Blocklists
+        </button>
+
+        <div id="ipblResults" class="hidden space-y-3">
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div class="rounded-xl p-3 bg-slate-950 border border-slate-800"><div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">IPs Checked</div><div id="ipblTotal" class="text-2xl font-extrabold font-mono text-sky-400">0</div></div>
+            <div class="rounded-xl p-3 bg-slate-950 border border-rose-500/35"><div class="text-[11px] font-bold uppercase tracking-wider text-rose-400">🔴 Listed</div><div id="ipblListed" class="text-2xl font-extrabold font-mono text-rose-400">0</div></div>
+            <div class="rounded-xl p-3 bg-slate-950 border border-emerald-500/35"><div class="text-[11px] font-bold uppercase tracking-wider text-emerald-400">🟢 Clean</div><div id="ipblClean" class="text-2xl font-extrabold font-mono text-emerald-400">0</div></div>
+            <div class="rounded-xl p-3 bg-slate-950 border border-amber-500/35"><div class="text-[11px] font-bold uppercase tracking-wider text-amber-400">🟡 Unknown / Refused</div><div id="ipblUnknown" class="text-2xl font-extrabold font-mono text-amber-300">0</div></div>
+          </div>
+          <div id="ipblProgress" class="hidden font-mono text-[11px] font-bold text-sky-300"></div>
+          <div id="ipblSsProgress" class="hidden flex flex-wrap items-center gap-2 font-mono text-[11px] font-bold text-emerald-300">
+            <span id="ipblSsProgressText"></span>
+            <button type="button" onclick="ipblPollScores(true)" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold">🔁 Retry failed scores</button>
+          </div>
+          <div id="ipblNotice" class="hidden rounded-lg px-3 py-2 text-xs font-semibold bg-amber-500/15 border border-amber-500/40 text-amber-300"></div>
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" onclick="ipblSetFilter('all')" class="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-100 font-bold hover:bg-slate-700">All</button>
+              <button type="button" onclick="ipblSetFilter('listed')" class="keep-white px-3 py-1.5 rounded-lg bg-rose-600 text-white font-bold hover:bg-rose-500">🔴 Listed</button>
+              <button type="button" onclick="ipblSetFilter('clean')" class="keep-white px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-bold hover:bg-emerald-500">🟢 Clean</button>
+              <button type="button" onclick="ipblSetFilter('unknown')" class="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold hover:bg-amber-400">🟡 Unknown</button>
+              <button type="button" onclick="ipblCopyListed()" class="px-3 py-1.5 rounded-lg bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 font-bold hover:bg-indigo-500/30">📋 Copy Listed IPs</button>
+              <button type="button" onclick="ipblDownloadCsv()" class="keep-white px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">⬇ Download CSV</button>
+            </div>
+            <input type="text" id="ipblSearch" oninput="ipblRender()" placeholder="Search IP, PTR, list..." class="w-full sm:w-56 h-9 bg-slate-950 border border-slate-700 rounded-xl px-3 text-xs text-slate-100" />
+          </div>
+          <div class="max-h-[32rem] overflow-y-auto overflow-x-auto rounded-xl border border-slate-800 bg-slate-950">
+            <table class="w-full text-left border-collapse text-xs">
+              <thead><tr class="bg-slate-900 text-slate-400 text-[10px] uppercase tracking-wider border-b border-slate-800">
+                <th class="py-2 px-2">#</th><th class="py-2 px-2">IP Address</th><th class="py-2 px-2">Reverse DNS (PTR)</th><th class="py-2 px-2">Status</th><th class="py-2 px-2" title="Validity Sender Score, 0-100 (higher is better)">Sender Score</th>
+                <th class="py-2 px-2">Listed On (Reason)</th><th class="py-2 px-2">Delist</th><th class="py-2 px-2">Notes</th>
+              </tr></thead>
+              <tbody id="ipblBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
       <!-- Vertical (industry) breakdown of the pasted domains, from keywords in the domain names -->
       <div id="blResultsCard" class="hidden w-full bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -8069,6 +8131,262 @@
     // =========================================================================
     // 7B. TAB 19: BULK DOMAIN BLOCKLIST CHECKER + DOMAIN AGE
     // =========================================================================
+    // ---- Tab 19: IP Blocklist Check (direct IPs / CIDR) ----
+    let ipblResultsList = [];
+    let ipblFilter = "all";
+    let ipblSkipped = [];
+
+    function ipblIpToInt(s) {
+      const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+      if (!m) return null;
+      const p = m.slice(1).map(Number);
+      if (p.some(x => x > 255)) return null;
+      return ((p[0] << 24) >>> 0) + (p[1] << 16) + (p[2] << 8) + p[3];
+    }
+    const ipblIntToIp = n => [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join(".");
+
+    // Expands the textarea into a unique IP list (CIDR up to /22). Returns { ips, bad }.
+    function ipblParse(text) {
+      const ips = [], seen = new Set(), bad = [];
+      String(text || "").split(/[\s,;]+/).forEach(raw => {
+        const tok = raw.trim().replace(/^[\[("']+|[\])"']+$/g, "");
+        if (!tok) return;
+        const [base, bitsRaw] = tok.split("/");
+        const n = ipblIpToInt(base);
+        if (n === null) { bad.push(tok); return; }
+        if (bitsRaw === undefined) { const ip = ipblIntToIp(n); if (!seen.has(ip)) { seen.add(ip); ips.push(ip); } return; }
+        const bits = Number(bitsRaw);
+        if (!Number.isInteger(bits) || bits < 22 || bits > 32) { bad.push(`${tok} (max range /22)`); return; }
+        const size = 2 ** (32 - bits);
+        const start = Math.floor(n / size) * size;
+        const first = size > 2 ? start + 1 : start, last = size > 2 ? start + size - 2 : start + size - 1;
+        for (let i = first; i <= last; i++) { const ip = ipblIntToIp(i); if (!seen.has(ip)) { seen.add(ip); ips.push(ip); } }
+      });
+      return { ips, bad };
+    }
+
+    window.ipblSyncCount = function () {
+      const { ips, bad } = ipblParse(document.getElementById("ipblInput")?.value);
+      const el = document.getElementById("ipblCount");
+      if (el) el.textContent = `${ips.length} IP${ips.length === 1 ? "" : "s"}${bad.length ? ` • ${bad.length} invalid` : ""}`;
+    };
+
+    function ipblAppendIps(list, source) {
+      const box = document.getElementById("ipblInput");
+      if (!box) return;
+      const have = new Set(ipblParse(box.value).ips);
+      const add = list.filter(ip => ip && !have.has(ip));
+      if (!list.length) { alert(`No IPs found from ${source}.`); return; }
+      box.value = (box.value.trim() ? box.value.trim() + "\n" : "") + add.join("\n");
+      ipblSyncCount();
+    }
+
+    window.ipblLoadFromDomainResults = function () {
+      const ips = [];
+      (blResultsList || []).forEach(r => (r?.bl?.ips || []).forEach(i => i?.ip && ips.push(i.ip)));
+      if (!ips.length) { alert("Run the domain check above first (with 'Domain + Website & Mail Server IPs'), then load its IPs here."); return; }
+      ipblAppendIps([...new Set(ips)], "the domain check");
+    };
+
+    window.ipblLoadFromSes = function () {
+      const ips = (typeof sesInvDedicatedIps !== "undefined" ? sesInvDedicatedIps : []).map(i => i.ip).filter(Boolean);
+      if (!ips.length) { alert("No SES dedicated IPs loaded. In Tab 11 choose 'Fetch Current SES Domains, Tenants, Config Sets, IPs & Quota' first. (Accounts using only AWS shared IPs have none.)"); return; }
+      ipblAppendIps([...new Set(ips)], "Tab 11");
+    };
+
+    window.runIpBlocklistCheck = async function () {
+      const { ips, bad } = ipblParse(document.getElementById("ipblInput")?.value);
+      if (!ips.length) { alert("Enter at least one valid IPv4 address."); return; }
+      if (ips.length > 2048) { alert(`Max 2048 IPs per run (${ips.length} entered).`); return; }
+      const btn = document.getElementById("ipblRunBtn");
+      const prog = document.getElementById("ipblProgress");
+      const orig = btn.textContent;
+      btn.disabled = true;
+      ipblResultsList = [];
+      ipblSkipped = bad.map(b => `${b} (not an IPv4 address)`);
+      let warn = "";
+      document.getElementById("ipblResults").classList.remove("hidden");
+      prog.classList.remove("hidden");
+      const conc = document.getElementById("blConcurrencySelect")?.value || "20";
+      try {
+        for (let i = 0; i < ips.length; i += 50) {
+          const chunk = ips.slice(i, i + 50);
+          btn.textContent = `⏳ Checking ${Math.min(i + chunk.length, ips.length)} / ${ips.length} IPs...`;
+          prog.textContent = `${i} / ${ips.length} IPs checked`;
+          const res = await fetch("/api/bulk-ip-blocklist", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ips_text: chunk.join("\n"), concurrency: conc })
+          });
+          const data = await parseApiResponse(res);
+          if (!data || !data.ok) {
+            if (data?.skipped) ipblSkipped.push(...data.skipped);
+            if (/No valid public/.test(data?.error || "")) continue;
+            throw new Error(data?.error || `HTTP ${res.status}`);
+          }
+          ipblResultsList.push(...(data.results || []));
+          ipblSkipped.push(...(data.skipped || []));
+          if (data.resolver_warning) warn = data.resolver_warning;
+          ipblRender();
+        }
+        prog.textContent = `${ipblResultsList.length} / ${ips.length} IPs checked • done`;
+      } catch (err) {
+        prog.textContent = `Stopped: ${err.message}`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = orig;
+        const notice = document.getElementById("ipblNotice");
+        const parts = [];
+        if (warn) parts.push(escapeHtmlS3(warn));
+        if (ipblSkipped.length) parts.push(`Skipped ${ipblSkipped.length}: ${ipblSkipped.slice(0, 15).map(escapeHtmlS3).join(", ")}${ipblSkipped.length > 15 ? " …" : ""}`);
+        notice.innerHTML = parts.join("<br>");
+        notice.classList.toggle("hidden", !parts.length);
+        ipblRender();
+        ipblSsPollStarted = Date.now();
+        if (ipblResultsList.length) ipblPollScores(false);
+      }
+    };
+
+    // Sender Score arrives in the background (senderscore.org allows only slow lookups): poll and fill in the table.
+    let ipblSsTimer = null;
+    let ipblSsPollStarted = 0;
+    const ipblFmtWait = s => s >= 90 ? `${Math.ceil(s / 60)} min` : `${Math.max(1, Math.round(s))}s`;
+
+    window.ipblPollScores = async function (requeue = false) {
+      clearTimeout(ipblSsTimer);
+      if (!ipblResultsList.length) return;
+      if (requeue) ipblSsPollStarted = Date.now();
+      const ips = ipblResultsList.map(r => r.ip);
+      let data;
+      try {
+        const res = await fetch("/api/senderscore/status", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ips, requeue: requeue ? "true" : "false" })
+        });
+        data = await parseApiResponse(res);
+      } catch (e) { data = null; }
+      if (data && data.ok) {
+        ipblResultsList.forEach(r => { if (data.results[r.ip]) r.senderscore = data.results[r.ip]; });
+        ipblRender();
+      }
+      const ss = ipblResultsList.map(r => r.senderscore || {});
+      const done = ss.filter(s => s.status === "ok" || s.status === "none").length;
+      const queued = ss.filter(s => s.status === "queued");
+      const failed = ss.filter(s => s.status === "error" || s.status === "blocked").length;
+      const box = document.getElementById("ipblSsProgress");
+      const txt = document.getElementById("ipblSsProgressText");
+      box.classList.remove("hidden");
+      if (queued.length) {
+        const eta = Math.max(...queued.map(s => s.eta_sec || 0));
+        const paused = data?.paused_for_sec > 0;
+        txt.textContent = `Sender Score: ${done} / ${ss.length} loaded • ${queued.length} queued • ` +
+          (paused ? `senderscore.org asked to slow down, resuming in ~${ipblFmtWait(data.paused_for_sec)}` : `one IP every ~${data?.gap_sec || 10}s`) +
+          ` • all done in ~${ipblFmtWait(eta)} (you can leave this tab open)`;
+        if (Date.now() - ipblSsPollStarted < 3 * 3600 * 1000) ipblSsTimer = setTimeout(() => ipblPollScores(false), 10000);
+      } else {
+        txt.textContent = `Sender Score: ${done} / ${ss.length} loaded${failed ? ` • ${failed} failed` : ""} • saved for 24h`;
+      }
+    };
+
+    window.ipblSetFilter = function (f) { ipblFilter = f; ipblRender(); };
+
+    function ipblVisibleRows() {
+      const q = (document.getElementById("ipblSearch")?.value || "").trim().toLowerCase();
+      return ipblResultsList.filter(r => (ipblFilter === "all" || r.status === ipblFilter) &&
+        (!q || [r.ip, r.ptr, ...(r.listings || []).map(l => `${l.list} ${l.meaning}`)].join(" ").toLowerCase().includes(q)));
+    }
+
+    window.ipblRender = function () {
+      const n = s => ipblResultsList.filter(r => r.status === s).length;
+      document.getElementById("ipblTotal").textContent = String(ipblResultsList.length);
+      document.getElementById("ipblListed").textContent = String(n("listed"));
+      document.getElementById("ipblClean").textContent = String(n("clean"));
+      document.getElementById("ipblUnknown").textContent = String(n("unknown"));
+      const order = { listed: 0, unknown: 1, clean: 2 };
+      const rows = ipblVisibleRows().slice().sort((a, b) => (order[a.status] - order[b.status]) || (b.listed_count - a.listed_count));
+      const tbody = document.getElementById("ipblBody");
+      if (!rows.length) { tbody.innerHTML = `<tr><td colspan="8" class="py-4 text-center text-xs text-slate-400">No IPs match this filter.</td></tr>`; return; }
+      const ssCell = r => {
+        const s = r.senderscore || {};
+        const url = s.report_url || `https://senderscore.org/assess/get-your-score/report/?lookup=${encodeURIComponent(r.ip)}&authenticated=true`;
+        const link = `<a href="${escapeHtmlS3(url)}" target="_blank" rel="noopener" class="text-sky-300 underline whitespace-nowrap">Sender Score ↗</a>`;
+        if (s.status === "ok" && s.score != null) {
+          const cls = s.score >= 80 ? "bg-emerald-500/20 text-emerald-300" : s.score >= 70 ? "bg-amber-500/20 text-amber-300" : "bg-rose-500/20 text-rose-300";
+          const ch = s.change_30d;
+          const chTxt = ch == null ? "" : ` <span class="${ch > 0 ? "text-emerald-300" : ch < 0 ? "text-rose-300" : "text-slate-500"}" title="Change over the last 30 days">${ch > 0 ? "▲" : ch < 0 ? "▼" : "•"}${Math.abs(ch)}</span>`;
+          const meta = [s.rating, s.volume_tier ? `Vol: ${s.volume_tier}` : ""].filter(Boolean).map(escapeHtmlS3).join(" • ");
+          return `<span class="px-2 py-0.5 rounded-full text-[11px] font-extrabold font-mono ${cls}">${s.score}/100</span>${chTxt}${meta ? `<div class="text-[10px] text-slate-400">${meta}</div>` : ""}<div>${link}</div>`;
+        }
+        if (s.status === "queued") {
+          return `<span class="text-amber-300 text-[11px] font-semibold" title="${escapeHtmlS3(s.note || "")}">⏳ ${s.paused ? "Waiting (site limit)" : "Loading"} • #${s.position}</span><div>${link}</div>`;
+        }
+        const label = s.status === "none" ? "No score (low volume)" : s.status === "blocked" ? "Rate-limited by senderscore.org" : s.status === "refused" ? "Not available here" : "Lookup failed";
+        return `<span class="text-slate-500 text-[11px]" title="${escapeHtmlS3(s.note || "")}">${label}</span><div>${link}</div>`;
+      };
+      const badge = s => s === "listed"
+        ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300">🔴 LISTED</span>`
+        : s === "clean" ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300">🟢 CLEAN</span>`
+        : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300">🟡 UNKNOWN</span>`;
+      tbody.innerHTML = rows.slice(0, 2048).map((r, i) => {
+        const listed = (r.listings || []).map(l => `<div><strong class="text-rose-300">${escapeHtmlS3(l.list)}</strong> <span class="text-slate-400">(${escapeHtmlS3(l.meaning)})</span></div>`).join("") || `<span class="text-slate-500">—</span>`;
+        const delist = [...new Map((r.listings || []).filter(l => l.delist).map(l => [l.delist, l])).values()]
+          .map(l => `<a href="${escapeHtmlS3(l.delist)}" target="_blank" rel="noopener" class="text-sky-300 underline whitespace-nowrap">${escapeHtmlS3(l.list)} ↗</a>`).join("<br>") || "";
+        const notes = [
+          ...(r.policy || []).map(p => `ℹ ${p.list}: ${p.meaning}`),
+          ...(r.refused || []).map(p => `⚠ ${p.list}: ${p.meaning}`),
+          ...(r.errors || []).map(e => `⚠ ${e.list}: ${e.error}`),
+        ].map(escapeHtmlS3).join("<br>");
+        return `<tr class="border-b border-slate-800/70 hover:bg-slate-900/60 align-top">
+          <td class="py-1.5 px-2 font-mono text-[11px] text-slate-400">${i + 1}</td>
+          <td class="py-1.5 px-2 font-mono text-[11px] font-bold text-cyan-300">${escapeHtmlS3(r.ip)}</td>
+          <td class="py-1.5 px-2 font-mono text-[11px] text-slate-300">${escapeHtmlS3(r.ptr || "—")}</td>
+          <td class="py-1.5 px-2">${badge(r.status)}</td>
+          <td class="py-1.5 px-2 text-[11px]">${ssCell(r)}</td>
+          <td class="py-1.5 px-2 text-[11px]">${listed}</td>
+          <td class="py-1.5 px-2 text-[11px]">${delist}</td>
+          <td class="py-1.5 px-2 text-[11px] text-slate-400">${notes}</td>
+        </tr>`;
+      }).join("");
+    };
+
+    window.ipblCopyListed = function () {
+      const ips = ipblResultsList.filter(r => r.status === "listed").map(r => r.ip);
+      if (!ips.length) { alert("No listed IPs."); return; }
+      navigator.clipboard.writeText(ips.join("\n")).then(() => alert(`Copied ${ips.length} listed IP(s).`), () => alert(ips.join("\n")));
+    };
+
+    window.ipblDownloadCsv = function () {
+      if (!ipblResultsList.length) { alert("Run the IP check first."); return; }
+      const q = v => {
+        let s = String(v ?? "");
+        if (/^[=+\-@]/.test(s)) s = "'" + s;
+        return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const head = ["IP Address", "Reverse DNS (PTR)", "Status", "Sender Score", "Sender Score Rating", "Sender Score Volume", "Sender Score 30d Change", "Sender Score Status", "Sender Score Report", "Listed Count", "Listed On", "Reasons", "Delist Links", "Policy Notes (PBL)", "Refused / Errors", "Clean On", "Checked At"];
+      const at = new Date().toISOString();
+      const lines = [head.map(q).join(",")].concat(ipblResultsList.map(r => [
+        r.ip, r.ptr, r.status.toUpperCase(),
+        r.senderscore?.score ?? "",
+        r.senderscore?.rating || "",
+        r.senderscore?.volume_tier || "",
+        r.senderscore?.change_30d ?? "",
+        r.senderscore?.status === "ok" ? "OK" : (r.senderscore?.note || ""),
+        r.senderscore?.report_url || "",
+        r.listed_count,
+        (r.listings || []).map(l => l.list).join("; "),
+        (r.listings || []).map(l => `${l.list}: ${l.meaning}`).join("; "),
+        [...new Set((r.listings || []).map(l => l.delist).filter(Boolean))].join("; "),
+        (r.policy || []).map(p => `${p.list}: ${p.meaning}`).join("; "),
+        [...(r.refused || []).map(p => `${p.list}: ${p.meaning}`), ...(r.errors || []).map(e => `${e.list}: ${e.error}`)].join("; "),
+        (r.clean_on || []).join("; "), at
+      ].map(q).join(",")));
+      const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `ip-blocklist-check-${at.slice(0, 10)}.csv`;
+      document.body.appendChild(a); a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    };
+
     let blResultsList = [];
     let blFilterMode = "all";
     let blLastMode = "both";

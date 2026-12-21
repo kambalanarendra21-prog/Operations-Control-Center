@@ -11,3 +11,5 @@ jobs.db-journal
 *.zip
 .DS_Store
 photo_cache/
+senderscore_cache.json
+senderscore_cache.json.tmp

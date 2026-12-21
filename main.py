@@ -41,6 +41,8 @@ async def json_to_form_bridge(request: Request, call_next):
         "/api/s3-ai-chat",
         "/api/bulk-site-check",
         "/api/bulk-blocklist-age",
+        "/api/bulk-ip-blocklist",
+        "/api/senderscore/status",
         "/api/domain-site-text",
         "/api/saved-accounts/sync",
         "/api/jobs/save",
@@ -18122,6 +18124,369 @@ async def bulk_blocklist_age(request: Request):
     out = _summary(results)
     out["results"] = results
     return out
+
+
+# =============================================================================
+# Tab 19: direct IP blocklist check (paste IPs / CIDR ranges, no domain needed)
+# =============================================================================
+_BL_IP_MAX = 2048
+
+
+def _bl_parse_ips(text: str) -> tuple[list[str], list[str]]:
+    """Single IPv4s and CIDR ranges (/22 or smaller) -> unique public IPv4 list, plus skipped entries."""
+    import ipaddress
+    ips, seen, skipped = [], set(), []
+    for tok in re.split(r"[\s,;]+", str(text or "")):
+        tok = tok.strip().strip("[]()\"'")
+        if not tok:
+            continue
+        try:
+            if "/" in tok:
+                net = ipaddress.IPv4Network(tok, strict=False)
+                if net.num_addresses > 1024:
+                    skipped.append(f"{tok} (range too big, max /22)")
+                    continue
+                cand = [str(h) for h in (net.hosts() if net.num_addresses > 2 else net)]
+            else:
+                cand = [str(ipaddress.IPv4Address(tok))]
+        except ValueError:
+            skipped.append(f"{tok} (not an IPv4 address)")
+            continue
+        for ip in cand:
+            if ip in seen:
+                continue
+            if not ipaddress.IPv4Address(ip).is_global:
+                skipped.append(f"{ip} (private/reserved, never listed)")
+                seen.add(ip)
+                continue
+            seen.add(ip)
+            ips.append(ip)
+    return ips, skipped
+
+
+def _bl_ptr(ip: str) -> str:
+    try:
+        return _bl_socket.gethostbyaddr(ip)[0]
+    except Exception:
+        return ""
+
+
+SENDERSCORE_REPORT_URL = "https://senderscore.org/assess/get-your-score/report/?lookup={ip}&authenticated=true"
+
+
+# senderscore.org rate-limits automated lookups (HTTP 403). Scores are therefore fetched by ONE background
+# worker, one IP at a time with a pause between requests; after a 403 it waits (longer each time) and then
+# carries on. Results are saved to disk so each IP is fetched at most once a day.
+_SS_SEM = threading.Semaphore(1)
+_SS_STATE = {"blocked_until": 0.0, "gap": 10.0, "block_sec": 15 * 60, "last_fetch": 0.0}
+_SS_GAP_MIN, _SS_GAP_MAX = 10.0, 60.0
+_SS_BLOCK_MIN, _SS_BLOCK_MAX = 15 * 60, 60 * 60
+_SS_CACHE: dict = {}                       # ip -> (fetched_at, result)
+_SS_CACHE_TTL = 24 * 3600
+_SS_CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "senderscore_cache.json")
+_SS_QUEUE: list = []                       # IPs waiting for a score, in order
+_SS_ERRORS: dict = {}                      # ip -> last failed result (non rate-limit errors)
+_SS_LOCK = threading.Lock()
+_SS_WORKER = {"thread": None}
+_SS_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+}
+
+
+def _ss_load_cache() -> None:
+    try:
+        with open(_SS_CACHE_FILE, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        now = time.time()
+        for ip, item in (raw or {}).items():
+            if isinstance(item, list) and len(item) == 2 and now - float(item[0]) < _SS_CACHE_TTL:
+                _SS_CACHE[ip] = (float(item[0]), item[1])
+    except Exception:
+        pass
+
+
+def _ss_save_cache() -> None:
+    try:
+        with _SS_LOCK:
+            snap = {ip: [t, r] for ip, (t, r) in _SS_CACHE.items()}
+        tmp = _SS_CACHE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(snap, f)
+        os.replace(tmp, _SS_CACHE_FILE)
+    except Exception:
+        pass
+
+
+_ss_load_cache()
+
+
+def _ss_cached(ip: str):
+    hit = _SS_CACHE.get(ip)
+    if hit and time.time() - hit[0] < _SS_CACHE_TTL:
+        r = dict(hit[1])
+        r["checked_at"] = int(hit[0])
+        return r
+    return None
+
+
+def _ss_worker_loop() -> None:
+    while True:
+        with _SS_LOCK:
+            if not _SS_QUEUE:
+                _SS_WORKER["thread"] = None
+                return
+            ip = _SS_QUEUE[0]
+        wait = max(_SS_STATE["blocked_until"] - time.time(),
+                   _SS_STATE["last_fetch"] + _SS_STATE["gap"] - time.time())
+        if wait > 0:
+            time.sleep(min(wait, 5))
+            continue
+        res = _senderscore_web(ip)
+        _SS_STATE["last_fetch"] = time.time()
+        if res["status"] == "blocked":
+            # Respect the block: wait, then try the same IP again. Slow down for good measure.
+            _SS_STATE["gap"] = min(_SS_GAP_MAX, _SS_STATE["gap"] * 2)
+            _SS_STATE["block_sec"] = min(_SS_BLOCK_MAX, _SS_STATE["block_sec"] * 2)
+            continue
+        _SS_STATE["block_sec"] = max(_SS_BLOCK_MIN, _SS_STATE["block_sec"] * 0.75)
+        with _SS_LOCK:
+            if _SS_QUEUE and _SS_QUEUE[0] == ip:
+                _SS_QUEUE.pop(0)
+            if res["status"] in ("ok", "none"):
+                _SS_CACHE[ip] = (time.time(), dict(res))
+                _SS_ERRORS.pop(ip, None)
+            else:
+                _SS_ERRORS[ip] = res
+        if res["status"] in ("ok", "none"):
+            _ss_save_cache()
+
+
+def _ss_enqueue(ips: list) -> None:
+    with _SS_LOCK:
+        for ip in ips:
+            if ip not in _SS_QUEUE and _ss_cached(ip) is None:
+                _SS_ERRORS.pop(ip, None)
+                _SS_QUEUE.append(ip)
+        if _SS_QUEUE and _SS_WORKER["thread"] is None:
+            t = threading.Thread(target=_ss_worker_loop, name="senderscore-worker", daemon=True)
+            _SS_WORKER["thread"] = t
+            t.start()
+
+
+def _ss_status(ip: str) -> dict:
+    """Current Sender Score state for one IP: cached score, queued (with position) or last error."""
+    hit = _ss_cached(ip)
+    if hit:
+        return hit
+    url = SENDERSCORE_REPORT_URL.format(ip=ip)
+    base = {"score": None, "report_url": url, "rating": "", "volume_tier": "", "trend_30d": [], "change_30d": None}
+    with _SS_LOCK:
+        pos = _SS_QUEUE.index(ip) + 1 if ip in _SS_QUEUE else 0
+        err = _SS_ERRORS.get(ip)
+    if pos:
+        eta = int(max(0, _SS_STATE["blocked_until"] - time.time()) + pos * (_SS_STATE["gap"] + 2))
+        paused = time.time() < _SS_STATE["blocked_until"]
+        return {**base, "status": "queued", "position": pos, "eta_sec": eta, "paused": paused,
+                "note": ("senderscore.org asked us to slow down; resuming automatically" if paused
+                         else f"Queued #{pos}, fetching one IP every ~{int(_SS_STATE['gap'])}s")}
+    if err:
+        return dict(err)
+    return {**base, "status": "error", "note": "Not fetched yet"}
+
+
+def _senderscore(ip: str) -> dict:
+    """Validity Sender Score (0-100) for the IP table: the saved score if we have one, else queue it.
+    Never blocks the blocklist check."""
+    hit = _ss_cached(ip)
+    if hit:
+        return hit
+    _ss_enqueue([ip])
+    return _ss_status(ip)
+
+
+def _senderscore_web(ip: str) -> dict:
+    url = SENDERSCORE_REPORT_URL.format(ip=ip)
+    out = {"score": None, "status": "error", "note": "", "report_url": url, "rating": "", "volume_tier": "",
+           "trend_30d": [], "change_30d": None, "source": "senderscore.org"}
+    if time.time() < _SS_STATE["blocked_until"]:
+        out.update(status="blocked", note="senderscore.org is rate-limiting automatic lookups")
+        return out
+    try:
+        with _SS_SEM:
+            r = _BL_HTTP.get(url, headers=_SS_HEADERS, timeout=20)
+            if r.status_code in (403, 429):
+                _SS_STATE["blocked_until"] = time.time() + _SS_STATE["block_sec"]
+        if r.status_code in (403, 429):
+            out.update(status="blocked", note="senderscore.org is rate-limiting automatic lookups")
+            return out
+        if r.status_code != 200:
+            out["note"] = f"senderscore.org HTTP {r.status_code}"
+            return out
+        html = r.text
+    except Exception as exc:
+        out["note"] = f"senderscore.org unreachable: {str(exc)[:80]}"
+        return out
+    m = re.search(r"ssData\.senderscore\s*=\s*(\d+)", html)
+    if not m:
+        out["note"] = "Score not found on the report page"
+        return out
+    score = int(m.group(1))
+    s = lambda k: (re.search(r"ssData\.%s\s*=\s*'([^']*)'" % k, html) or [None, ""])[1]
+    out["rating"] = s("rating")
+    out["volume_tier"] = s("volume_tier")
+    try:
+        tm = re.search(r"ssData\.ss_trend\s*=\s*(\[.*?\]);", html, re.S)
+        trend = [int(p["value"]) for p in json.loads(tm.group(1))] if tm else []
+    except Exception:
+        trend = []
+    out["trend_30d"] = trend
+    if len(trend) >= 2:
+        out["change_30d"] = trend[-1] - trend[0]
+    if score == 0 and out["volume_tier"].upper() == "INSUFFICIENT":
+        out.update(status="none", note="No score: not enough mail volume from this IP to be scored")
+        return out
+    out.update(score=score, status="ok")
+    return out
+
+
+def _senderscore_dns(ip: str) -> dict:
+    """DNS zone: <rev-ip>.score.senderscore.com -> 127.0.4.<score>. 127.255.255.x means refused."""
+    rev = ".".join(reversed(ip.split(".")))
+    out = {"score": None, "status": "error", "note": "", "report_url": SENDERSCORE_REPORT_URL.format(ip=ip),
+           "rating": "", "volume_tier": "", "trend_30d": [], "change_30d": None, "source": "dns"}
+    state, answers = _bl_dns_a(f"{rev}.score.senderscore.com")
+    if state == "nxdomain":
+        out.update(status="none", note="No score (IP sends too little mail to be scored)")
+        return out
+    if state != "found":
+        out["note"] = f"Lookup failed: {(answers or ['error'])[0]}"
+        return out
+    for a in answers:
+        if a.startswith("127.255.255."):
+            out.update(status="refused", note="Sender Score refused the DNS query (resolver not allowed); open the report link")
+            return out
+        if a.startswith("127.0.4."):
+            try:
+                out.update(score=int(a.rsplit(".", 1)[1]), status="ok", note="")
+                return out
+            except ValueError:
+                pass
+    out["note"] = f"Unexpected answer: {', '.join(answers)[:60]}"
+    return out
+
+
+def _bl_check_ip(ip: str, ctx: _BlRunCtx) -> dict:
+    rev = ".".join(reversed(ip.split(".")))
+    ptr_fut = ctx.lookup(("PTR", ip), _bl_ptr, ip)
+    ss_fut = ctx.lookup(("SS", ip), _senderscore, ip)
+    futs = [(lst, ctx.lookup(("BL", f"{rev}.{lst['zone']}"), _bl_dns_a, f"{rev}.{lst['zone']}")) for lst in BL_IP_LISTS]
+    listings, refused, errors, policy, clean_on = [], [], [], [], []
+    for lst, fut in futs:
+        try:
+            state, answers = fut.result(timeout=20)
+        except Exception as exc:
+            state, answers = "error", [str(exc)[:60] or "timeout"]
+        if state == "nxdomain":
+            clean_on.append(lst["name"])
+            continue
+        if state == "error":
+            errors.append({"list": lst["name"], "error": (answers or ["lookup failed"])[0]})
+            continue
+        res_state, code, meaning = _bl_interpret(lst, answers)
+        item = {"list": lst["name"], "zone": lst["zone"], "code": code, "meaning": meaning, "delist": lst.get("delist", "")}
+        if res_state == "listed":
+            listings.append(item)
+        elif res_state == "policy":
+            policy.append(item)
+        elif res_state == "refused":
+            refused.append(item)
+        else:
+            errors.append({"list": lst["name"], "error": meaning})
+    try:
+        ptr = ptr_fut.result(timeout=15)
+    except Exception:
+        ptr = ""
+    try:
+        sscore = ss_fut.result(timeout=150)
+    except Exception as exc:
+        sscore = {"score": None, "status": "error", "note": f"Lookup failed: {str(exc)[:60] or 'timeout'}",
+                  "report_url": SENDERSCORE_REPORT_URL.format(ip=ip), "rating": "", "volume_tier": "",
+                  "trend_30d": [], "change_30d": None}
+    status = "listed" if listings else ("unknown" if (refused or errors) else "clean")
+    return {
+        "ip": ip, "ptr": ptr, "status": status, "listed_count": len(listings), "senderscore": sscore,
+        "listings": listings, "policy": policy, "refused": refused, "errors": errors,
+        "clean_on": clean_on, "lists_checked": len(BL_IP_LISTS),
+    }
+
+
+@app.post("/api/bulk-ip-blocklist")
+async def bulk_ip_blocklist(request: Request):
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        return JSONResponse({"ok": False, "error": "Invalid request."}, status_code=400)
+    ips, skipped = _bl_parse_ips(data.get("ips_text") or "")
+    if not ips:
+        return JSONResponse({"ok": False, "error": "No valid public IPv4 addresses provided.", "skipped": skipped[:200]}, status_code=400)
+    if len(ips) > _BL_IP_MAX:
+        return JSONResponse({"ok": False, "error": f"Max {_BL_IP_MAX} IPs per run ({len(ips)} given)."}, status_code=400)
+    try:
+        concurrency = max(1, min(int(data.get("concurrency") or 20), 50))
+    except (TypeError, ValueError):
+        concurrency = 20
+
+    def _run() -> list[dict]:
+        ctx = _BlRunCtx(dns_workers=min(96, max(32, concurrency * 4)))
+        pool = ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="bl-ip")
+        try:
+            return list(pool.map(lambda ip: _bl_check_ip(ip, ctx), ips))
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+            ctx.close()
+
+    results = await asyncio.to_thread(_run)
+    warn = ""
+    if any(r["refused"] for r in results):
+        warn = ("Some blocklists refused the query (usually because this server uses a public DNS resolver such as "
+                "8.8.8.8 / 1.1.1.1). Those lists show as 'Unknown', not 'Clean'.")
+    return {
+        "ok": True,
+        "total": len(results),
+        "listed": sum(1 for r in results if r["status"] == "listed"),
+        "clean": sum(1 for r in results if r["status"] == "clean"),
+        "unknown": sum(1 for r in results if r["status"] == "unknown"),
+        "skipped": skipped[:200],
+        "resolver_warning": warn,
+        "lists": [{"name": l["name"], "zone": l["zone"]} for l in BL_IP_LISTS],
+        "results": results,
+    }
+
+
+@app.post("/api/senderscore/status")
+async def senderscore_status(request: Request):
+    """Polled by Tab 19: current Sender Score for each IP (saved score, queue position, or error).
+    Pass requeue=true to retry IPs whose last lookup failed."""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    ips, _ = _bl_parse_ips("\n".join(str(x) for x in (data.get("ips") or [])[:_BL_IP_MAX]))
+    if str(data.get("requeue", "")).lower() == "true":
+        _ss_enqueue([ip for ip in ips if _ss_status(ip)["status"] == "error"])
+    now = time.time()
+    with _SS_LOCK:
+        queue_len = len(_SS_QUEUE)
+    return {
+        "ok": True,
+        "results": {ip: _ss_status(ip) for ip in ips},
+        "queue_len": queue_len,
+        "paused_for_sec": int(max(0, _SS_STATE["blocked_until"] - now)),
+        "gap_sec": int(_SS_STATE["gap"]),
+    }
 
 
 # =============================================================================
