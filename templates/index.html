@@ -3462,7 +3462,7 @@
             <h3 class="text-base font-bold text-cyan-300">🌐 IP Blocklist Check</h3>
             <p class="text-xs text-slate-400 mt-0.5">Paste sending / server IPs (or ranges like <span class="font-mono">203.0.113.0/24</span>) to see which IP blocklists list them, why, and where to request delisting. Reverse DNS (PTR) is shown for each IP.</p>
           </div>
-          <span class="font-mono text-[11px] font-bold px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 shrink-0">37 IP Blocklists • Sender Score • PTR • Up to 2048 IPs</span>
+          <span class="font-mono text-[11px] font-bold px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 shrink-0">51 IP Blocklists • Sender Score • PTR • Up to 2048 IPs</span>
         </div>
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2 min-w-0">
@@ -3476,7 +3476,7 @@
           </div>
         </div>
         <textarea id="ipblInput" rows="5" oninput="ipblSyncCount()" placeholder="198.51.100.23&#10;203.0.113.10, 203.0.113.11&#10;192.0.2.0/28" class="w-full min-w-0 bg-slate-950 border border-slate-700 rounded-xl p-3 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"></textarea>
-        <div class="text-[11px] text-slate-400">Checked against: Spamhaus ZEN (SBL / CSS / XBL / PBL) • SpamCop • Barracuda BRBL • PSBL • UCEPROTECT L1 / L2 / L3 • Mailspike, plus 29 more (DroneBL, SpamRATS, 0spam, SPFBL, GBUdb, Blocklist.de, InterServer, Spam Eating Monkey…). UCEPROTECT L3 lists a whole provider network (e.g. SendGrid), so only the provider can get it removed. Spamhaus PBL on its own is a policy note, not a spam listing. Private IPs (10.x, 192.168.x…) are skipped.</div>
+        <div class="text-[11px] text-slate-400">Checked against: Spamhaus ZEN (SBL / CSS / XBL / PBL) • SpamCop • Barracuda BRBL • PSBL • UCEPROTECT L1 / L2 / L3 • Mailspike, plus 43 more (DroneBL, SpamRATS, 0spam, SPFBL, GBUdb, Blocklist.de, InterServer, Spam Eating Monkey, Hostkarma, BlockedServers, Mailspike Z, NoSolicitado…). UCEPROTECT L3 lists a whole provider network (e.g. SendGrid), so only the provider can get it removed. Spamhaus PBL on its own is a policy note, not a spam listing. Private IPs (10.x, 192.168.x…) are skipped.</div>
         <button type="button" id="ipblRunBtn" onclick="runIpBlocklistCheck()" class="keep-white w-full py-3 rounded-xl font-extrabold text-sm text-white shadow-lg transition hover:opacity-95" style="background: linear-gradient(90deg, #0891b2, #6366f1);">
           🌐 Check IP Blocklists
         </button>
@@ -8341,7 +8341,7 @@
           <td class="py-1.5 px-2 font-mono text-[11px] text-slate-400">${i + 1}</td>
           <td class="py-1.5 px-2 font-mono text-[11px] font-bold text-cyan-300">${escapeHtmlS3(r.ip)}</td>
           <td class="py-1.5 px-2 font-mono text-[11px] text-slate-300">${escapeHtmlS3(r.ptr || "—")}</td>
-          <td class="py-1.5 px-2">${badge(r.status)}</td>
+          <td class="py-1.5 px-2">${badge(r.status)}<div class="text-[10px] text-slate-500 mt-0.5" title="${escapeHtmlS3((r.clean_on || []).join(", "))}">${r.listed_count || 0} of ${r.lists_checked || 0} lists</div></td>
           <td class="py-1.5 px-2 text-[11px]">${ssCell(r)}</td>
           <td class="py-1.5 px-2 text-[11px]">${listed}</td>
           <td class="py-1.5 px-2 text-[11px]">${delist}</td>

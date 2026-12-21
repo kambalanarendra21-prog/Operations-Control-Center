@@ -17500,6 +17500,22 @@ BL_IP_LISTS_EXTRA = [
     {"id": "fabel", "name": "Fabel Spamsources", "zone": "spamsources.fabel.dk", "delist": "https://www.spamsources.fabel.dk/"},
     {"id": "abuse_ro", "name": "Abuse.ro RBL", "zone": "rbl.abuse.ro", "delist": "https://abuse.ro/"},
     {"id": "scientificspam", "name": "Scientific Spam", "zone": "bl.scientificspam.net", "delist": "https://scientificspam.net/"},
+    {"id": "hostkarma_black", "name": "Hostkarma Black", "zone": "black.junkemailfilter.com", "delist": "https://ipadmin.junkemailfilter.com/remove.php"},
+    {"id": "blockedservers", "name": "BlockedServers RBL", "zone": "rbl.blockedservers.com", "delist": "https://www.blockedservers.com/"},
+    {"id": "blockedservers_spam", "name": "BlockedServers Spam", "zone": "spam.rbl.blockedservers.com", "delist": "https://www.blockedservers.com/"},
+    {"id": "blockedservers_netscan", "name": "BlockedServers NetScan", "zone": "netscan.rbl.blockedservers.com", "delist": "https://www.blockedservers.com/"},
+    {"id": "mailspike_z", "name": "Mailspike Z", "zone": "z.mailspike.net", "delist": "https://mailspike.org/",
+     "codes": {"127.0.0.2": "Zero / worst reputation"}},
+    {"id": "nosolicitado", "name": "NoSolicitado", "zone": "bl.nosolicitado.org", "delist": "https://www.nosolicitado.org/"},
+    {"id": "nosolicitado_worst", "name": "NoSolicitado Worst", "zone": "bl.worst.nosolicitado.org", "delist": "https://www.nosolicitado.org/"},
+    {"id": "metunet", "name": "MetuNet RBL", "zone": "rbl.metunet.com", "delist": "http://rbl.metunet.com/"},
+    {"id": "redhawk", "name": "RedHawk", "zone": "access.redhawk.org", "delist": "http://www.redhawk.org/"},
+    {"id": "spamlookup", "name": "SpamLookup BSB", "zone": "bsb.spamlookup.net", "delist": "http://www.spamlookup.net/"},
+    {"id": "rbldns_ru", "name": "RBLDNS.ru", "zone": "rbl.rbldns.ru", "delist": "http://rbldns.ru/"},
+    {"id": "0spam_nbl", "name": "0spam Network (NBL)", "zone": "nbl.0spam.org", "delist": "https://0spam.org/",
+     "codes": {"127.0.0.1": "Network listed (range around this IP)", "127.0.0.2": "Network listed (range around this IP)"}},
+    {"id": "pedantic", "name": "Pedantic Spam", "zone": "spam.pedantic.org", "delist": "http://pedantic.org/"},
+    {"id": "ircbl", "name": "IRCBL", "zone": "rbl.ircbl.org", "delist": "http://www.ircbl.org/"},
 ]
 for _l in BL_IP_LISTS_EXTRA:
     _l.setdefault("codes", {})
@@ -18527,8 +18543,12 @@ async def senderscore_status(request: Request):
     except Exception:
         data = {}
     ips, _ = _bl_parse_ips("\n".join(str(x) for x in (data.get("ips") or [])[:_BL_IP_MAX]))
-    if str(data.get("requeue", "")).lower() == "true":
-        _ss_enqueue([ip for ip in ips if _ss_status(ip)["status"] == "error"])
+    # IPs the server has never seen (e.g. after a restart/redeploy wiped the queue) are queued again automatically;
+    # IPs whose last lookup failed are retried only when asked (requeue=true).
+    retry_failed = str(data.get("requeue", "")).lower() == "true"
+    with _SS_LOCK:
+        todo = [ip for ip in ips if retry_failed or ip not in _SS_ERRORS]
+    _ss_enqueue(todo)
     now = time.time()
     with _SS_LOCK:
         queue_len = len(_SS_QUEUE)
