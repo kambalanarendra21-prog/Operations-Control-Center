@@ -3759,6 +3759,103 @@ async def ses_fetch_inventory(request: Request):
                         break
             except Exception:
                 pass
+            config_sets = sorted(set(config_sets))
+
+            # 4. Dedicated IP pools and dedicated IPs
+            ip_pools: list[dict] = []
+            dedicated_ips: list[dict] = []
+            ip_errors: list[str] = []
+            pool_names: list[str] = []
+            try:
+                p_tok = None
+                for _ in range(10):
+                    pkw = {"PageSize": 100}
+                    if p_tok:
+                        pkw["NextToken"] = p_tok
+                    pr = ses.list_dedicated_ip_pools(**pkw)
+                    pool_names.extend([str(p) for p in (pr.get("DedicatedIpPools") or []) if p])
+                    p_tok = pr.get("NextToken")
+                    if not p_tok:
+                        break
+            except Exception as exc:
+                ip_errors.append(f"IP pools: {type(exc).__name__}: {str(exc)[:160]}")
+            try:
+                d_tok = None
+                for _ in range(20):
+                    dkw = {"PageSize": 100}
+                    if d_tok:
+                        dkw["NextToken"] = d_tok
+                    dr = ses.get_dedicated_ips(**dkw)
+                    for ip in (dr.get("DedicatedIps") or []):
+                        dedicated_ips.append({
+                            "ip": str(ip.get("Ip") or ""),
+                            "pool": str(ip.get("PoolName") or ""),
+                            "warmup_status": str(ip.get("WarmupStatus") or "-"),
+                            "warmup_percentage": ip.get("WarmupPercentage"),
+                        })
+                    d_tok = dr.get("NextToken")
+                    if not d_tok:
+                        break
+            except Exception as exc:
+                ip_errors.append(f"Dedicated IPs: {type(exc).__name__}: {str(exc)[:160]}")
+
+            # 5. Per-configuration-set details (sending pool, TLS, tracking, events)
+            def _cs_detail(name: str) -> dict:
+                row: dict = {"name": name, "sending_pool": "", "tls_policy": "", "sending_enabled": True,
+                             "reputation_metrics": False, "tracking_domain": "", "suppressed_reasons": [],
+                             "event_destinations": [], "error": ""}
+                try:
+                    c = ses.get_configuration_set(ConfigurationSetName=name) or {}
+                    dlv = c.get("DeliveryOptions") or {}
+                    row["sending_pool"] = str(dlv.get("SendingPoolName") or "")
+                    row["tls_policy"] = str(dlv.get("TlsPolicy") or "OPTIONAL")
+                    row["sending_enabled"] = bool((c.get("SendingOptions") or {}).get("SendingEnabled", True))
+                    row["reputation_metrics"] = bool((c.get("ReputationOptions") or {}).get("ReputationMetricsEnabled"))
+                    row["tracking_domain"] = str((c.get("TrackingOptions") or {}).get("CustomRedirectDomain") or "")
+                    row["suppressed_reasons"] = list((c.get("SuppressionOptions") or {}).get("SuppressedReasons") or [])
+                except Exception as exc:
+                    row["error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+                try:
+                    ev = ses.get_configuration_set_event_destinations(ConfigurationSetName=name) or {}
+                    for d in (ev.get("EventDestinations") or []):
+                        target = ("SNS" if d.get("SnsDestination") else "CloudWatch" if d.get("CloudWatchDestination")
+                                  else "Firehose" if d.get("KinesisFirehoseDestination") else "EventBridge" if d.get("EventBridgeDestination")
+                                  else "Pinpoint" if d.get("PinpointDestination") else "-")
+                        row["event_destinations"].append({
+                            "name": str(d.get("Name") or ""),
+                            "enabled": bool(d.get("Enabled")),
+                            "target": target,
+                            "events": list(d.get("MatchingEventTypes") or []),
+                        })
+                except Exception:
+                    pass
+                return row
+
+            def _pool_detail(name: str) -> dict:
+                row = {"name": name, "scaling_mode": "STANDARD", "ip_count": 0, "config_sets": []}
+                try:
+                    pd = (ses.get_dedicated_ip_pool(PoolName=name) or {}).get("DedicatedIpPool") or {}
+                    row["scaling_mode"] = str(pd.get("ScalingMode") or "STANDARD")
+                except Exception:
+                    pass
+                return row
+
+            from concurrent.futures import ThreadPoolExecutor as _TPE
+            with _TPE(max_workers=8) as pool_ex:
+                cs_details = list(pool_ex.map(_cs_detail, config_sets))
+                ip_pools = list(pool_ex.map(_pool_detail, pool_names))
+
+            for p in ip_pools:
+                p["ip_count"] = sum(1 for ip in dedicated_ips if ip["pool"] == p["name"])
+                p["config_sets"] = sorted(c["name"] for c in cs_details if c["sending_pool"] == p["name"])
+            pool_ips = {p["name"]: [ip["ip"] for ip in dedicated_ips if ip["pool"] == p["name"]] for p in ip_pools}
+            pool_mode = {p["name"]: p["scaling_mode"] for p in ip_pools}
+            for c in cs_details:
+                sp = c["sending_pool"]
+                c["ips"] = pool_ips.get(sp, []) if sp else []
+                c["ip_mode"] = ("Shared AWS IPs" if not sp
+                                else "Managed dedicated IPs (AWS-managed)" if pool_mode.get(sp) == "MANAGED"
+                                else "Dedicated IPs")
 
             identities.sort(key=lambda x: (x["type"], x["identity"]))
             tenants.sort(key=lambda x: x["tenant_name"])
@@ -3767,7 +3864,11 @@ async def ses_fetch_inventory(request: Request):
                 "account": account_info,
                 "identities": identities,
                 "tenants": tenants,
-                "configuration_sets": sorted(set(config_sets)),
+                "configuration_sets": config_sets,
+                "configuration_set_details": cs_details,
+                "ip_pools": ip_pools,
+                "dedicated_ips": dedicated_ips,
+                "ip_errors": ip_errors,
             }
 
         return await asyncio.to_thread(_fetch_sync)

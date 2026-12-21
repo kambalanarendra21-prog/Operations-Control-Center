@@ -2234,7 +2234,7 @@
               <option value="enroll_and_verify" selected>Enroll &amp; Configure Easy DKIM + MAIL FROM + SPF + DMARC</option>
               <option value="check_status">Check Verification &amp; DKIM Status Only</option>
               <option value="delete_domains">Delete Domains from SES</option>
-              <option value="fetch_inventory">Fetch Current SES Domains, Tenants, Config Sets &amp; Quota</option>
+              <option value="fetch_inventory">Fetch Current SES Domains, Tenants, Config Sets, IPs &amp; Quota</option>
             </select>
           </div>
 
@@ -2340,8 +2340,8 @@
           <div class="rounded-xl p-4 bg-slate-950/80 border border-amber-500/35 space-y-3.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="min-w-0">
-                <div class="text-xs font-extrabold text-amber-300">🔍 Fetch Current AWS SES Domains, Tenants, Configuration Sets &amp; Quota</div>
-                <p class="text-[11px] text-slate-400">Inspect every domain/identity, tenant association, configuration set, and sending quota in the selected AWS SES region—and cleanly detach tenants &amp; delete selected items.</p>
+                <div class="text-xs font-extrabold text-amber-300">🔍 Fetch Current AWS SES Domains, Tenants, Configuration Sets, IPs &amp; Quota</div>
+                <p class="text-[11px] text-slate-400">Inspect every domain/identity, tenant association, configuration set, sending IP / IP pool, and sending quota in the selected AWS SES region—and cleanly detach tenants &amp; delete selected items.</p>
               </div>
               <div class="flex flex-wrap items-center gap-2 shrink-0">
                 <span id="sesInvSummaryBadge" class="font-mono text-[11px] font-bold px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 text-slate-300">Not fetched yet</span>
@@ -2420,9 +2420,18 @@
               </div>
             </div>
 
-            <div id="sesInvConfigSetsBox" class="hidden rounded-xl p-3 bg-slate-900 border border-slate-800 space-y-1.5">
+            <div id="sesInvConfigSetsBox" class="hidden rounded-xl p-3 bg-slate-900 border border-slate-800 space-y-2">
               <div class="text-xs font-bold text-emerald-300">⚙️ Configuration Sets (<span id="sesInvCsCount">0</span>)</div>
-              <div id="sesInvCsList" class="flex flex-wrap gap-1.5 text-[11px] font-mono"></div>
+              <div id="sesInvCsList" class="max-h-72 overflow-y-auto overflow-x-auto rounded-xl border border-slate-800 bg-slate-950"></div>
+            </div>
+
+            <div id="sesInvIpsBox" class="hidden rounded-xl p-3 bg-slate-900 border border-slate-800 space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs font-bold text-cyan-300">🌐 Sending IPs: Dedicated IPs (<span id="sesInvIpCount">0</span>) &amp; IP Pools (<span id="sesInvPoolCount">0</span>)</span>
+              </div>
+              <div id="sesInvIpsNote" class="text-[11px] text-slate-400"></div>
+              <div id="sesInvPoolsList" class="flex flex-wrap gap-1.5 text-[11px]"></div>
+              <div id="sesInvIpsTableWrap" class="max-h-72 overflow-y-auto overflow-x-auto rounded-xl border border-slate-800 bg-slate-950"></div>
             </div>
           </div>
         </div>
@@ -5927,7 +5936,12 @@
       if (btn) {
         btn.textContent = isDelete
           ? "🗑️ Delete Domains from Amazon SES"
-          : (mode === "check_status" ? "🔍 Check Amazon SES Status" : (isInv ? "🔍 Fetch SES Domains, Tenants & Config Sets" : "📨 Enroll & Verify Amazon SES Domains"));
+          : (mode === "check_status" ? "🔍 Check Amazon SES Status" : (isInv ? "🔍 Fetch SES Domains, Tenants, Config Sets & IPs" : "📨 Enroll & Verify Amazon SES Domains"));
+      }
+      // Load the inventory as soon as the mode is picked (again if the account or region changed).
+      if (isInv && typeof window.fetchSesAccountInventory === "function" && sesInvFetchedKey !== sesInvCredsKey()) {
+        const btnInv = document.getElementById("btnFetchSesInv");
+        if (!btnInv || !btnInv.disabled) window.fetchSesAccountInventory();
       }
     }
 
@@ -5943,6 +5957,15 @@
     let sesInvIdentities = [];
     let sesInvTenants = [];
     let sesInvConfigSets = [];
+    let sesInvConfigSetDetails = [];
+    let sesInvIpPools = [];
+    let sesInvDedicatedIps = [];
+    let sesInvIpErrors = [];
+    let sesInvFetchedKey = "";
+    function sesInvCredsKey() {
+      const c = getSesCredsPayload();
+      return [c.aws_key_id, c.aws_access_key, c.aws_region].join("|");
+    }
     let sesInvSelectedIds = new Set();
     let sesInvSelectedTenants = new Set();
 
@@ -6101,7 +6124,67 @@
         return;
       }
       box.classList.remove("hidden");
-      list.innerHTML = sesInvConfigSets.map(c => `<span class="px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300">${escapeHtmlS3(c)}</span>`).join("");
+      const byName = new Map(sesInvConfigSetDetails.map(d => [d.name, d]));
+      const rows = sesInvConfigSets.map((name, idx) => {
+        const d = byName.get(name) || { name };
+        const evs = (d.event_destinations || []).map(e => `${escapeHtmlS3(e.name)} → ${escapeHtmlS3(e.target)}${e.enabled ? "" : " (off)"}`).join("<br>");
+        const ips = (d.ips || []).length ? (d.ips || []).map(escapeHtmlS3).join(", ") : `<span class="text-slate-500">${escapeHtmlS3(d.ip_mode || "Shared AWS IPs")}</span>`;
+        return `
+          <tr class="border-b border-slate-800/70 hover:bg-slate-900/60 align-top">
+            <td class="py-1.5 px-2 font-mono text-[11px] text-slate-400">${idx + 1}</td>
+            <td class="py-1.5 px-2 font-mono text-[11px] font-bold text-emerald-300">${escapeHtmlS3(name)}${d.error ? `<div class="text-rose-300 font-normal">${escapeHtmlS3(d.error)}</div>` : ""}</td>
+            <td class="py-1.5 px-2 text-[11px] ${d.sending_enabled === false ? "text-rose-300" : "text-emerald-300"}">${d.sending_enabled === false ? "PAUSED" : "ENABLED"}</td>
+            <td class="py-1.5 px-2 font-mono text-[11px] text-cyan-300">${escapeHtmlS3(d.sending_pool || "(shared)")}</td>
+            <td class="py-1.5 px-2 font-mono text-[11px] text-slate-200">${ips}</td>
+            <td class="py-1.5 px-2 text-[11px] text-slate-300">${escapeHtmlS3(d.tls_policy || "-")}</td>
+            <td class="py-1.5 px-2 font-mono text-[11px] text-slate-300">${escapeHtmlS3(d.tracking_domain || "-")}</td>
+            <td class="py-1.5 px-2 text-[11px] text-slate-300">${d.reputation_metrics ? "On" : "Off"}</td>
+            <td class="py-1.5 px-2 text-[11px] text-slate-300">${evs || "-"}</td>
+          </tr>`;
+      }).join("");
+      list.innerHTML = `
+        <table class="w-full text-left border-collapse text-xs">
+          <thead><tr class="bg-slate-900 text-slate-400 text-[10px] uppercase tracking-wider border-b border-slate-800">
+            <th class="py-2 px-2">#</th><th class="py-2 px-2">Config Set</th><th class="py-2 px-2">Sending</th><th class="py-2 px-2">IP Pool</th>
+            <th class="py-2 px-2">Sending IPs</th><th class="py-2 px-2">TLS</th><th class="py-2 px-2">Tracking Domain</th><th class="py-2 px-2">Reputation</th><th class="py-2 px-2">Event Destinations</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+    }
+
+    function renderSesInvIps() {
+      const box = document.getElementById("sesInvIpsBox");
+      if (!box) return;
+      box.classList.remove("hidden");
+      document.getElementById("sesInvIpCount").textContent = String(sesInvDedicatedIps.length);
+      document.getElementById("sesInvPoolCount").textContent = String(sesInvIpPools.length);
+      const note = document.getElementById("sesInvIpsNote");
+      const errs = sesInvIpErrors.length ? `<div class="text-rose-300">${sesInvIpErrors.map(escapeHtmlS3).join("<br>")}</div>` : "";
+      if (note) note.innerHTML = (!sesInvDedicatedIps.length && !sesInvIpPools.length
+        ? "No dedicated IPs or IP pools in this region. All mail is sent from AWS SES shared IPs."
+        : "Config sets with no IP pool send from AWS SES shared IPs. Managed pools' IPs are chosen by AWS and are not listed.") + errs;
+      const pools = document.getElementById("sesInvPoolsList");
+      if (pools) pools.innerHTML = sesInvIpPools.map(p => `<span class="px-2.5 py-1 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 font-mono">${escapeHtmlS3(p.name)} · ${escapeHtmlS3(p.scaling_mode)} · ${p.ip_count} IP${p.ip_count === 1 ? "" : "s"}${(p.config_sets || []).length ? ` · used by ${p.config_sets.map(escapeHtmlS3).join(", ")}` : ""}</span>`).join("");
+      const wrap = document.getElementById("sesInvIpsTableWrap");
+      if (!wrap) return;
+      if (!sesInvDedicatedIps.length) { wrap.classList.add("hidden"); wrap.innerHTML = ""; return; }
+      wrap.classList.remove("hidden");
+      const poolCs = new Map(sesInvIpPools.map(p => [p.name, p.config_sets || []]));
+      wrap.innerHTML = `
+        <table class="w-full text-left border-collapse text-xs">
+          <thead><tr class="bg-slate-900 text-slate-400 text-[10px] uppercase tracking-wider border-b border-slate-800">
+            <th class="py-2 px-2">#</th><th class="py-2 px-2">IP Address</th><th class="py-2 px-2">IP Pool</th><th class="py-2 px-2">Warm-up</th><th class="py-2 px-2">Warm-up %</th><th class="py-2 px-2">Config Sets Using It</th>
+          </tr></thead>
+          <tbody>${sesInvDedicatedIps.map((ip, i) => `
+            <tr class="border-b border-slate-800/70 hover:bg-slate-900/60">
+              <td class="py-1.5 px-2 font-mono text-[11px] text-slate-400">${i + 1}</td>
+              <td class="py-1.5 px-2 font-mono text-[11px] font-bold text-cyan-300">${escapeHtmlS3(ip.ip)}</td>
+              <td class="py-1.5 px-2 font-mono text-[11px] text-slate-200">${escapeHtmlS3(ip.pool || "-")}</td>
+              <td class="py-1.5 px-2 text-[11px] ${ip.warmup_status === "DONE" ? "text-emerald-300" : "text-amber-300"}">${escapeHtmlS3(ip.warmup_status)}</td>
+              <td class="py-1.5 px-2 font-mono text-[11px] text-slate-200">${ip.warmup_percentage ?? "-"}${ip.warmup_percentage != null ? "%" : ""}</td>
+              <td class="py-1.5 px-2 font-mono text-[11px] text-slate-300">${(poolCs.get(ip.pool) || []).map(escapeHtmlS3).join(", ") || "-"}</td>
+            </tr>`).join("")}</tbody>
+        </table>`;
     }
 
     window.fetchSesAccountInventory = async function () {
@@ -6125,6 +6208,11 @@
         sesInvIdentities = Array.isArray(data.identities) ? data.identities : [];
         sesInvTenants = Array.isArray(data.tenants) ? data.tenants : [];
         sesInvConfigSets = Array.isArray(data.configuration_sets) ? data.configuration_sets : [];
+        sesInvConfigSetDetails = Array.isArray(data.configuration_set_details) ? data.configuration_set_details : [];
+        sesInvIpPools = Array.isArray(data.ip_pools) ? data.ip_pools : [];
+        sesInvDedicatedIps = Array.isArray(data.dedicated_ips) ? data.dedicated_ips : [];
+        sesInvIpErrors = Array.isArray(data.ip_errors) ? data.ip_errors : [];
+        sesInvFetchedKey = sesInvCredsKey();
         sesInvSelectedIds.clear();
         sesInvSelectedTenants.clear();
 
@@ -6145,10 +6233,11 @@
             sesInvTenants.map(t => `<option value="${escapeHtmlS3(t.tenant_name)}">${escapeHtmlS3(t.tenant_name)} (${t.resources_count})</option>`).join("");
         }
 
-        if (badge) badge.textContent = `${sesInvIdentities.length} identities • ${sesInvTenants.length} tenants • ${sesInvConfigSets.length} config sets`;
+        if (badge) badge.textContent = `${sesInvIdentities.length} identities • ${sesInvTenants.length} tenants • ${sesInvConfigSets.length} config sets • ${sesInvDedicatedIps.length} dedicated IPs`;
         renderSesInvIdentitiesTable();
         renderSesInvTenantsTable();
         renderSesInvConfigSets();
+        renderSesInvIps();
       } catch (err) {
         if (badge) badge.textContent = `Error: ${err.message}`;
       } finally {
