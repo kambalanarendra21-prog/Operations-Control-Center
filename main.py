@@ -17882,11 +17882,8 @@ def _bl_check_domain(domain: str, check_ips: bool, ctx: _BlRunCtx) -> dict:
             errors.append({"list": lst["name"], "target": target, "error": meaning})
 
     listings.sort(key=lambda x: (x["role"] != "Domain", x["list"], x["target"]))
-    not_checked: list = []
-    if listings:
-        status = "listed"
-    else:
-        status, not_checked = _bl_settle(answered, failed_names, len(tasks))
+    settled, not_checked = _bl_settle(answered, failed_names, len(tasks))
+    status = "listed" if listings else settled
     return {
         "checked": True,
         "status": status,
@@ -18594,13 +18591,13 @@ def _bl_check_ip(ip: str, ctx: _BlRunCtx) -> dict:
         sscore = {"score": None, "status": "error", "note": f"Lookup failed: {str(exc)[:60] or 'timeout'}",
                   "report_url": SENDERSCORE_REPORT_URL.format(ip=ip), "rating": "", "volume_tier": "",
                   "trend_30d": [], "change_30d": None}
-    not_checked: list = []
+    settled, not_checked = _bl_settle(answered, failed_names, len(all_lists))
     if listings:
         status = "listed"          # this IP itself is listed
     elif network:
         status = "network"         # only its range / provider network is listed (UCEPROTECT L2/L3, 0spam NBL)
     else:
-        status, not_checked = _bl_settle(answered, failed_names, len(all_lists))
+        status = settled
     return {
         "ip": ip, "ptr": ptr, "fcrdns": fcrdns, "asn": asn, "status": status,
         "listed_count": len(listings), "network_count": len(network), "senderscore": sscore,
