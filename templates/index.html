@@ -9914,6 +9914,7 @@
     }
 
     function clearActiveSesRangeHighlight() {
+      window.__sesRangePreset = "";
       document.getElementById("sesRepAwsSyncBox")?.classList.add("hidden");
       document.querySelectorAll("#panel-sesreports .ses-range-btn").forEach(btn => {
         btn.classList.remove("bg-orange-600", "text-white", "ring-1", "ring-orange-400");
@@ -9925,6 +9926,7 @@
 
     function updateActiveSesRangeHighlight(preset) {
       clearActiveSesRangeHighlight();
+      window.__sesRangePreset = preset || "";
       if (!preset) return;
       const btn = document.querySelector(`#panel-sesreports .ses-range-btn[data-ses-range="${preset}"]`);
       if (btn) {
@@ -10545,7 +10547,7 @@
       }
     }
 
-    async function loadSesReports(syncMetrics = false, syncMessages = false) {
+    async function loadSesReports(syncMetrics = false, syncMessages = false, justSynced = false) {
       const startDate = document.getElementById("sesRepStartDate")?.value || formatUtcYmd(new Date());
       const endDate = document.getElementById("sesRepEndDate")?.value || startDate;
       const region = (document.getElementById("sesRepRegionFilter")?.value || "all").trim();
@@ -10620,9 +10622,16 @@
           badgeEl.classList.remove("bg-amber-500/15", "border-amber-500/35", "text-amber-300", "bg-rose-500/15", "border-rose-500/40", "text-rose-300");
           badgeEl.classList.add("bg-emerald-500/15", "border-emerald-500/35", "text-emerald-300");
           const nowStr = new Date().toLocaleTimeString([], { hour12: false });
-          badgeEl.textContent = (Array.isArray(sum.sources) && sum.sources.length)
-            ? `Live • ${sum.sources.join(" + ")} • ${nowStr}`
-            : `Live • AWS SES VDM • ${nowStr}`;
+          const srcStr = (Array.isArray(sum.sources) && sum.sources.length) ? sum.sources.join(" + ") : "AWS SES VDM";
+          if (sum.live_synced || justSynced) {
+            badgeEl.textContent = `Live • ${srcStr} • ${nowStr}`;
+            badgeEl.title = "Pulled from AWS SES just now (UTC days, same numbers and rate formulas as the SES console dashboard). Auto-refreshes every 2 minutes while this tab is open.";
+          } else {
+            badgeEl.classList.remove("bg-emerald-500/15", "border-emerald-500/35", "text-emerald-300");
+            badgeEl.classList.add("bg-amber-500/15", "border-amber-500/35", "text-amber-300");
+            badgeEl.textContent = `Cached • ${srcStr} • ${nowStr}`;
+            badgeEl.title = "Shown from the last saved sync, not pulled from AWS in this request. Press ↻ to fetch live numbers.";
+          }
         }
         renderSesVdmDashboard(data);
 
@@ -10642,6 +10651,43 @@
         }
       }
     }
+
+    // Real-time: while Tab 17 is open and visible, re-pull live AWS SES numbers every 2 minutes.
+    // Rolling presets (Today / Yesterday / 7d / 30d) roll over at UTC midnight like the SES console.
+    const SES_AUTO_REFRESH_MS = 120000;
+    function sesReportsAutoRefreshTick() {
+      try {
+        const panel = document.getElementById("panel-sesreports");
+        if (!panel || panel.classList.contains("hidden") || document.visibilityState !== "visible") return;
+        if (sesReportsAbortCtrl) return;
+        const hasKeys = getSelectedSesMultiAccounts().some(a => a && a.access_key && a.secret_key);
+        if (!hasKeys) return;
+        const preset = window.__sesRangePreset || "";
+        const todayUtc = formatUtcYmd(new Date(), 0);
+        if (preset) {
+          const now = new Date();
+          const ranges = {
+            today: [formatUtcYmd(now, 0), formatUtcYmd(now, 0)],
+            yesterday: [formatUtcYmd(now, -1), formatUtcYmd(now, -1)],
+            "7d": [formatUtcYmd(now, -7), formatUtcYmd(now, -1)],
+            "30d": [formatUtcYmd(now, -30), formatUtcYmd(now, -1)],
+          };
+          const r = ranges[preset];
+          const sEl = document.getElementById("sesRepStartDate");
+          const eEl = document.getElementById("sesRepEndDate");
+          if (r && sEl && eEl) { sEl.value = r[0]; eEl.value = r[1]; }
+        }
+        // Past-only ranges are final once a day has closed; refresh only ranges touching today
+        // (or a rolling preset, which may have just rolled over).
+        const endVal = document.getElementById("sesRepEndDate")?.value || todayUtc;
+        if (!preset && endVal < todayUtc) return;
+        loadSesReports(true);
+      } catch {}
+    }
+    setInterval(sesReportsAutoRefreshTick, SES_AUTO_REFRESH_MS);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") sesReportsAutoRefreshTick();
+    });
 
     async function syncAwsSesNow() {
       const btn = document.getElementById("btnSesSyncAws");
@@ -10696,7 +10742,7 @@
         }
         sesVdmSyncedKey = getSesQueryScopeKey();
         sesVdmSyncedScopes = new Set(["all"]);
-        await loadSesReports(false);
+        await loadSesReports(false, false, true);
       } catch (err) {
         showSesReportError(err?.message || "AWS SES VDM sync error.");
       } finally {

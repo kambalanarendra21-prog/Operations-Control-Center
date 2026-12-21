@@ -363,6 +363,11 @@ def init_db():
             complaint_rate REAL NOT NULL DEFAULT 0.0
         )
     """)
+    for _col in ("delivery_opens", "delivery_clicks", "delivery_complaints"):
+        try:
+            conn.execute(f"ALTER TABLE ses_aws_metrics ADD COLUMN {_col} INTEGER NOT NULL DEFAULT 0")
+        except Exception:
+            pass
 
     conn.execute("""
         CREATE TABLE IF NOT EXISTS ses_vdm_insights (
@@ -6058,10 +6063,13 @@ def _save_ses_aws_metrics_to_db(metric_rows: list[dict], replace_windows: Option
             INSERT INTO ses_aws_metrics
             (dedup_key, account_id, account_label, region, metric_date, timestamp, source,
              sends, deliveries, bounces, transient_bounces, complaints, rejects, opens, clicks,
-             bounce_rate, complaint_rate)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             bounce_rate, complaint_rate, delivery_opens, delivery_clicks, delivery_complaints)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(dedup_key) DO UPDATE SET
                 account_label = excluded.account_label,
+                delivery_opens = excluded.delivery_opens,
+                delivery_clicks = excluded.delivery_clicks,
+                delivery_complaints = excluded.delivery_complaints,
                 sends = excluded.sends,
                 deliveries = excluded.deliveries,
                 bounces = excluded.bounces,
@@ -6091,6 +6099,9 @@ def _save_ses_aws_metrics_to_db(metric_rows: list[dict], replace_windows: Option
                 int(m.get("clicks") or 0),
                 float(m.get("bounce_rate") or 0.0),
                 float(m.get("complaint_rate") or 0.0),
+                int(m.get("delivery_opens") or 0),
+                int(m.get("delivery_clicks") or 0),
+                int(m.get("delivery_complaints") or 0),
             ),
         )
         saved += 1
@@ -6491,6 +6502,9 @@ def _fetch_aws_ses_account_features(
                 "rejects": 0,
                 "opens": 0,
                 "clicks": 0,
+                "delivery_opens": 0,
+                "delivery_clicks": 0,
+                "delivery_complaints": 0,
                 "bounce_rate": 0.0,
                 "complaint_rate": 0.0,
             }
@@ -6559,6 +6573,33 @@ def _fetch_aws_ses_account_features(
                             vdm_has_data = True
         except Exception as exc:
             warnings.append(f"SESv2 VDM Metrics: {str(exc)[:140]}")
+
+        # Denominators the SES console (VDM dashboard) uses for its rates:
+        #   complaint rate = COMPLAINT / DELIVERY_COMPLAINT (deliveries to ISPs with a feedback loop)
+        #   open rate      = OPEN / DELIVERY_OPEN, click rate = CLICK / DELIVERY_CLICK
+        # Fetched separately so a failure here never drops the main counts.
+        if vdm_has_data:
+            try:
+                den_metrics = [
+                    ("q_dcomp", "DELIVERY_COMPLAINT", "delivery_complaints"),
+                    ("q_dopen", "DELIVERY_OPEN", "delivery_opens"),
+                    ("q_dclick", "DELIVERY_CLICK", "delivery_clicks"),
+                ]
+                den_queries = [
+                    {"Id": qid, "Namespace": "VDM", "Metric": mname, "StartDate": vdm_start, "EndDate": vdm_end}
+                    for qid, mname, _ in den_metrics
+                ]
+                den_field = {qid: fld for qid, _, fld in den_metrics}
+                for res_item in _batch_get_vdm_metrics_chunked(ses_v2, den_queries):
+                    fld = den_field.get(res_item.get("Id"))
+                    if not fld:
+                        continue
+                    for t_obj, v_num in zip(res_item.get("Timestamps") or [], res_item.get("Values") or []):
+                        ts_iso = t_obj.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if hasattr(t_obj, "astimezone") else str(t_obj)
+                        b = _ensure_bucket(ts_iso, "sesv2_vdm", force_utc_date=True)
+                        b[fld] += int(round(float(v_num or 0)))
+            except Exception as exc:
+                warnings.append(f"SESv2 VDM rate denominators: {str(exc)[:120]}")
 
     # 2b & 2c. Fall back to CloudWatch AWS/SES + SESv1 GetSendStatistics only when VDM returned no data
     cw_has_data = False
@@ -6633,8 +6674,10 @@ def _fetch_aws_ses_account_features(
     for mr in all_metric_rows:
         if mr["sends"] > 0 and mr["bounce_rate"] == 0.0 and (mr["bounces"] or mr["transient_bounces"]):
             mr["bounce_rate"] = round(((mr["bounces"] + mr["transient_bounces"]) / mr["sends"]) * 100.0, 4)
-        if mr["sends"] > 0 and mr["complaint_rate"] == 0.0 and mr["complaints"]:
-            mr["complaint_rate"] = round((mr["complaints"] / mr["sends"]) * 100.0, 4)
+        if mr["complaint_rate"] == 0.0 and mr["complaints"]:
+            c_den = mr.get("delivery_complaints") or mr["deliveries"] or mr["sends"]
+            if c_den > 0:
+                mr["complaint_rate"] = round((mr["complaints"] / c_den) * 100.0, 4)
 
     acct_key_db = aws_account_id or label
     vdm_win_end_iso = (vdm_end - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ") if vdm_end > vdm_start else vdm_end.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -6668,6 +6711,9 @@ def _fetch_aws_ses_account_features(
         "rejected": sum(r["rejects"] for r in pref_rows),
         "opens": sum(r["opens"] for r in pref_rows),
         "clicks": sum(r["clicks"] for r in pref_rows),
+        "delivery_opens": sum(r.get("delivery_opens", 0) for r in pref_rows),
+        "delivery_clicks": sum(r.get("delivery_clicks", 0) for r in pref_rows),
+        "delivery_complaints": sum(r.get("delivery_complaints", 0) for r in pref_rows),
     }
 
     # 3. SESv2 Account Suppression List (Bounce & Complaint recipients)
@@ -8297,6 +8343,7 @@ def _aggregate_ses_period_metrics(
                 seen_ar[(acct_id, reg_v)] = src
 
     m_sent = m_delivered = m_perm = m_trans = m_complaints = m_rejected = m_opens = m_clicks = 0
+    m_dopen = m_dclick = m_dcomp = 0
     by_date_m: dict[str, dict] = {}
     by_account: dict[tuple[str, str], dict] = {}
     for (acct_id, reg_v), src in seen_ar.items():
@@ -8309,6 +8356,9 @@ def _aggregate_ses_period_metrics(
             rj_v = int(x.get("rejects") or 0)
             o_v = int(x.get("opens") or 0)
             cl_v = int(x.get("clicks") or 0)
+            dop_v = int(x.get("delivery_opens") or 0)
+            dcl_v = int(x.get("delivery_clicks") or 0)
+            dco_v = int(x.get("delivery_complaints") or 0)
             m_sent += s_v
             m_delivered += d_v
             m_perm += pb_v
@@ -8317,12 +8367,16 @@ def _aggregate_ses_period_metrics(
             m_rejected += rj_v
             m_opens += o_v
             m_clicks += cl_v
+            m_dopen += dop_v
+            m_dclick += dcl_v
+            m_dcomp += dco_v
 
             m_date = str(x.get("metric_date") or x.get("timestamp") or "")[:10]
             if m_date and not has_msg_filter:
                 dbkt = by_date_m.setdefault(m_date, {
                     "sent": 0, "delivered": 0, "permanent_bounces": 0, "transient_bounces": 0,
                     "complaints": 0, "rejected": 0, "opens": 0, "clicks": 0,
+                    "delivery_opens": 0, "delivery_clicks": 0, "delivery_complaints": 0,
                 })
                 dbkt["sent"] += s_v
                 dbkt["delivered"] += d_v
@@ -8332,6 +8386,9 @@ def _aggregate_ses_period_metrics(
                 dbkt["rejected"] += rj_v
                 dbkt["opens"] += o_v
                 dbkt["clicks"] += cl_v
+                dbkt["delivery_opens"] += dop_v
+                dbkt["delivery_clicks"] += dcl_v
+                dbkt["delivery_complaints"] += dco_v
 
             abkt = by_account.setdefault((acct_id, reg_v), {
                 "account_id": acct_id,
@@ -8340,6 +8397,7 @@ def _aggregate_ses_period_metrics(
                 "source": src,
                 "sent": 0, "delivered": 0, "permanent_bounces": 0, "transient_bounces": 0,
                 "complaints": 0, "rejected": 0, "opens": 0, "clicks": 0,
+                "delivery_opens": 0, "delivery_clicks": 0, "delivery_complaints": 0,
             })
             if not abkt["account_label"] and x.get("account_label"):
                 abkt["account_label"] = str(x.get("account_label"))
@@ -8351,16 +8409,27 @@ def _aggregate_ses_period_metrics(
             abkt["rejected"] += rj_v
             abkt["opens"] += o_v
             abkt["clicks"] += cl_v
+            abkt["delivery_opens"] += dop_v
+            abkt["delivery_clicks"] += dcl_v
+            abkt["delivery_complaints"] += dco_v
 
-    sent_cnt = max(ev_sent, vdm_sent) if has_msg_filter else max(ev_sent, vdm_sent, m_sent)
-    delivered_cnt = max(ev_delivered, vdm_delivered) if has_msg_filter else max(ev_delivered, vdm_delivered, m_delivered)
-    perm_cnt = max(ev_perm, vdm_perm) if has_msg_filter else max(ev_perm, vdm_perm, m_perm)
-    trans_cnt = max(ev_trans, vdm_trans) if has_msg_filter else max(ev_trans, vdm_trans, m_trans)
+    if not has_msg_filter and m_sent > 0:
+        # AWS account metrics exist for this window: report exactly those numbers, the same
+        # source the SES console (VDM dashboard) uses. Mixing in locally ingested events or
+        # message-insight samples via max() inflated counts beyond what SES shows.
+        sent_cnt, delivered_cnt, perm_cnt, trans_cnt = m_sent, m_delivered, m_perm, m_trans
+        complaints_cnt, rejected_cnt, opens_cnt, clicks_cnt = m_complaints, m_rejected, m_opens, m_clicks
+    else:
+        sent_cnt = max(ev_sent, vdm_sent) if has_msg_filter else max(ev_sent, vdm_sent, m_sent)
+        delivered_cnt = max(ev_delivered, vdm_delivered) if has_msg_filter else max(ev_delivered, vdm_delivered, m_delivered)
+        perm_cnt = max(ev_perm, vdm_perm) if has_msg_filter else max(ev_perm, vdm_perm, m_perm)
+        trans_cnt = max(ev_trans, vdm_trans) if has_msg_filter else max(ev_trans, vdm_trans, m_trans)
+        complaints_cnt = max(ev_complaints, vdm_complaints) if has_msg_filter else max(ev_complaints, vdm_complaints, m_complaints)
+        rejected_cnt = max(ev_rejected, vdm_rejected) if has_msg_filter else max(ev_rejected, vdm_rejected, m_rejected)
+        opens_cnt = max(ev_opens, vdm_opens) if has_msg_filter else max(ev_opens, vdm_opens, m_opens)
+        clicks_cnt = max(ev_clicks, vdm_clicks) if has_msg_filter else max(ev_clicks, vdm_clicks, m_clicks)
+        m_dopen = m_dclick = m_dcomp = 0
     bounced_cnt = perm_cnt + trans_cnt
-    complaints_cnt = max(ev_complaints, vdm_complaints) if has_msg_filter else max(ev_complaints, vdm_complaints, m_complaints)
-    rejected_cnt = max(ev_rejected, vdm_rejected) if has_msg_filter else max(ev_rejected, vdm_rejected, m_rejected)
-    opens_cnt = max(ev_opens, vdm_opens) if has_msg_filter else max(ev_opens, vdm_opens, m_opens)
-    clicks_cnt = max(ev_clicks, vdm_clicks) if has_msg_filter else max(ev_clicks, vdm_clicks, m_clicks)
 
     # Fill daily buckets with VDM/event row counts if no metric rows existed
     for r in (vdm_summary_rows if m_sent == 0 else []):
@@ -8396,6 +8465,9 @@ def _aggregate_ses_period_metrics(
         "rejected": rejected_cnt,
         "opens": opens_cnt,
         "clicks": clicks_cnt,
+        "delivery_opens": m_dopen,
+        "delivery_clicks": m_dclick,
+        "delivery_complaints": m_dcomp,
         "vdm_summary_rows": vdm_summary_rows,
         "summary_rows": summary_rows,
         "aws_metric_points": len(aws_metrics),
@@ -8495,7 +8567,7 @@ def _build_dim_breakdown_rows(
             "delivered": deliv_v,
             "delivery_rate": _safe_rate_pct(deliv_v, sent_v),
             "complaints": comp_v,
-            "complaint_rate": _safe_rate_pct(comp_v, sent_v),
+            "complaint_rate": _safe_rate_pct(comp_v, deliv_v),
             "transient_bounces": tb_v,
             "transient_bounce_rate": _safe_rate_pct(tb_v, sent_v),
             "permanent_bounces": pb_v,
@@ -8647,6 +8719,9 @@ async def ses_reports_query(request: Request):
             pb_v = int(b.get("permanent_bounces") or 0)
             o_v = int(b.get("opens") or 0)
             cl_v = int(b.get("clicks") or 0)
+            c_den = int(b.get("delivery_complaints") or 0) or d_v
+            o_den = int(b.get("delivery_opens") or 0) or d_v
+            cl_den = int(b.get("delivery_clicks") or 0) or d_v
             try:
                 lbl_dt = datetime.strptime(dk, "%Y-%m-%d").strftime("%b %d").replace(" 0", " ")
             except Exception:
@@ -8662,11 +8737,11 @@ async def ses_reports_query(request: Request):
                 "opens": o_v,
                 "clicks": cl_v,
                 "delivered_rate": _safe_rate_pct(d_v, s_v) or 0.0,
-                "complaint_rate": _safe_rate_pct(c_v, s_v) or 0.0,
+                "complaint_rate": _safe_rate_pct(c_v, c_den) or 0.0,
                 "transient_bounce_rate": _safe_rate_pct(tb_v, s_v) or 0.0,
                 "permanent_bounce_rate": _safe_rate_pct(pb_v, s_v) or 0.0,
-                "open_rate": _safe_rate_pct(o_v, d_v) or 0.0,
-                "click_rate": _safe_rate_pct(cl_v, d_v) or 0.0,
+                "open_rate": _safe_rate_pct(o_v, o_den) or 0.0,
+                "click_rate": _safe_rate_pct(cl_v, cl_den) or 0.0,
             })
 
         sent_cnt = cur_agg["sent"]
@@ -8687,6 +8762,15 @@ async def ses_reports_query(request: Request):
         prev_opens = int(prev_agg.get("opens") or 0)
         prev_clicks = int(prev_agg.get("clicks") or 0)
 
+        # SES console denominators: complaints / DELIVERY_COMPLAINT, opens / DELIVERY_OPEN,
+        # clicks / DELIVERY_CLICK (fall back to deliveries when VDM did not return them).
+        comp_den = int(cur_agg.get("delivery_complaints") or 0) or delivered_cnt
+        open_den = int(cur_agg.get("delivery_opens") or 0) or delivered_cnt
+        click_den = int(cur_agg.get("delivery_clicks") or 0) or delivered_cnt
+        prev_comp_den = int(prev_agg.get("delivery_complaints") or 0) or prev_deliv
+        prev_open_den = int(prev_agg.get("delivery_opens") or 0) or prev_deliv
+        prev_click_den = int(prev_agg.get("delivery_clicks") or 0) or prev_deliv
+
         def _rate_diff_pts(cur_num: int, cur_den: int, pre_num: int, pre_den: int) -> Optional[float]:
             cr = _safe_rate_pct(cur_num, cur_den)
             pr = _safe_rate_pct(pre_num, pre_den)
@@ -8697,11 +8781,11 @@ async def ses_reports_query(request: Request):
         account_stats = [
             {"key": "sent", "metric": "Sent", "volume": sent_cnt, "rate_pct": None, "diff_pct": _safe_vol_diff_pct(sent_cnt, prev_sent)},
             {"key": "delivered", "metric": "Delivered", "volume": delivered_cnt, "rate_pct": _safe_rate_pct(delivered_cnt, sent_cnt), "diff_pct": _rate_diff_pts(delivered_cnt, sent_cnt, prev_deliv, prev_sent)},
-            {"key": "complaints", "metric": "Complaints", "volume": complaints_cnt, "rate_pct": _safe_rate_pct(complaints_cnt, sent_cnt), "diff_pct": _rate_diff_pts(complaints_cnt, sent_cnt, prev_comp, prev_sent)},
+            {"key": "complaints", "metric": "Complaints", "volume": complaints_cnt, "rate_pct": _safe_rate_pct(complaints_cnt, comp_den), "diff_pct": _rate_diff_pts(complaints_cnt, comp_den, prev_comp, prev_comp_den)},
             {"key": "transient_bounces", "metric": "Transient bounces", "volume": trans_cnt, "rate_pct": _safe_rate_pct(trans_cnt, sent_cnt), "diff_pct": _rate_diff_pts(trans_cnt, sent_cnt, prev_trans, prev_sent)},
             {"key": "permanent_bounces", "metric": "Permanent bounces", "volume": perm_cnt, "rate_pct": _safe_rate_pct(perm_cnt, sent_cnt), "diff_pct": _rate_diff_pts(perm_cnt, sent_cnt, prev_perm, prev_sent)},
-            {"key": "opens", "metric": "Opens", "volume": opens_cnt, "rate_pct": _safe_rate_pct(opens_cnt, delivered_cnt) if opens_cnt > 0 else None, "diff_pct": _rate_diff_pts(opens_cnt, delivered_cnt, prev_opens, prev_deliv) if opens_cnt > 0 and prev_opens > 0 else None},
-            {"key": "clicks", "metric": "Clicks", "volume": clicks_cnt, "rate_pct": _safe_rate_pct(clicks_cnt, delivered_cnt) if clicks_cnt > 0 else None, "diff_pct": _rate_diff_pts(clicks_cnt, delivered_cnt, prev_clicks, prev_deliv) if clicks_cnt > 0 and prev_clicks > 0 else None},
+            {"key": "opens", "metric": "Opens", "volume": opens_cnt, "rate_pct": _safe_rate_pct(opens_cnt, open_den) if opens_cnt > 0 else None, "diff_pct": _rate_diff_pts(opens_cnt, open_den, prev_opens, prev_open_den) if opens_cnt > 0 and prev_opens > 0 else None},
+            {"key": "clicks", "metric": "Clicks", "volume": clicks_cnt, "rate_pct": _safe_rate_pct(clicks_cnt, click_den) if clicks_cnt > 0 else None, "diff_pct": _rate_diff_pts(clicks_cnt, click_den, prev_clicks, prev_click_den) if clicks_cnt > 0 and prev_clicks > 0 else None},
         ]
 
         kpis = {
@@ -8711,18 +8795,18 @@ async def ses_reports_query(request: Request):
                 "diff_pct": _safe_vol_diff_pct(sent_cnt, prev_sent),
             },
             "open_rate": {
-                "rate_pct": _safe_rate_pct(opens_cnt, delivered_cnt) if opens_cnt > 0 else None,
+                "rate_pct": _safe_rate_pct(opens_cnt, open_den) if opens_cnt > 0 else None,
                 "volume": opens_cnt,
-                "delivered": delivered_cnt,
+                "delivered": open_den,
                 "has_data": opens_cnt > 0,
-                "diff_pct": _rate_diff_pts(opens_cnt, delivered_cnt, prev_opens, prev_deliv) if opens_cnt > 0 and prev_opens > 0 else None,
+                "diff_pct": _rate_diff_pts(opens_cnt, open_den, prev_opens, prev_open_den) if opens_cnt > 0 and prev_opens > 0 else None,
             },
             "click_rate": {
-                "rate_pct": _safe_rate_pct(clicks_cnt, delivered_cnt) if clicks_cnt > 0 else None,
+                "rate_pct": _safe_rate_pct(clicks_cnt, click_den) if clicks_cnt > 0 else None,
                 "volume": clicks_cnt,
-                "delivered": delivered_cnt,
+                "delivered": click_den,
                 "has_data": clicks_cnt > 0,
-                "diff_pct": _rate_diff_pts(clicks_cnt, delivered_cnt, prev_clicks, prev_deliv) if clicks_cnt > 0 and prev_clicks > 0 else None,
+                "diff_pct": _rate_diff_pts(clicks_cnt, click_den, prev_clicks, prev_click_den) if clicks_cnt > 0 and prev_clicks > 0 else None,
             },
         }
 
@@ -8733,11 +8817,11 @@ async def ses_reports_query(request: Request):
             acc_dim_rows.append({
                 **a,
                 "delivery_rate": _safe_rate_pct(d_v, s_v),
-                "complaint_rate": _safe_rate_pct(int(a.get("complaints") or 0), s_v),
+                "complaint_rate": _safe_rate_pct(int(a.get("complaints") or 0), int(a.get("delivery_complaints") or 0) or d_v),
                 "transient_bounce_rate": _safe_rate_pct(int(a.get("transient_bounces") or 0), s_v),
                 "permanent_bounce_rate": _safe_rate_pct(int(a.get("permanent_bounces") or 0), s_v),
-                "open_rate": _safe_rate_pct(int(a.get("opens") or 0), d_v),
-                "click_rate": _safe_rate_pct(int(a.get("clicks") or 0), d_v),
+                "open_rate": _safe_rate_pct(int(a.get("opens") or 0), int(a.get("delivery_opens") or 0) or d_v),
+                "click_rate": _safe_rate_pct(int(a.get("clicks") or 0), int(a.get("delivery_clicks") or 0) or d_v),
             })
 
         vdm_sum_rows = cur_agg["vdm_summary_rows"]
@@ -8823,6 +8907,9 @@ async def ses_reports_query(request: Request):
                 "aws_metric_points": cur_agg["aws_metric_points"],
                 "sources": cur_agg["sources"],
                 "sync_warnings": sync_warnings,
+                "live_synced": bool(sync_metrics and valid_live_accs and start_date),
+                "synced_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "rate_basis": "ses_console",
             },
             "period": {
                 "start_date": start_date,
@@ -9159,7 +9246,7 @@ def _format_vdm_breakdown_xlsx_sheet(
         cl_v = int(r.get("clicks") or 0)
         tot_s += s_v; tot_d += d_v; tot_c += c_v; tot_tb += tb_v; tot_pb += pb_v; tot_o += o_v; tot_cl += cl_v
         deliv_r = f"{_safe_rate_pct(d_v, s_v)}%" if s_v > 0 and _safe_rate_pct(d_v, s_v) is not None else "-"
-        comp_r = f"{_safe_rate_pct(c_v, s_v)}%" if s_v > 0 and _safe_rate_pct(c_v, s_v) is not None else "-"
+        comp_r = f"{_safe_rate_pct(c_v, d_v)}%" if d_v > 0 and _safe_rate_pct(c_v, d_v) is not None else "-"
         tb_r = f"{_safe_rate_pct(tb_v, s_v)}%" if s_v > 0 and _safe_rate_pct(tb_v, s_v) is not None else "-"
         pb_r = f"{_safe_rate_pct(pb_v, s_v)}%" if s_v > 0 and _safe_rate_pct(pb_v, s_v) is not None else "-"
         open_r = f"{_safe_rate_pct(o_v, d_v)}%" if o_v > 0 and d_v > 0 else "-"
@@ -9187,7 +9274,7 @@ def _format_vdm_breakdown_xlsx_sheet(
             {"v": tot_d, "s": 25},
             {"v": f"{_safe_rate_pct(tot_d, tot_s)}%" if tot_s > 0 else "-", "s": 25},
             {"v": tot_c, "s": 25},
-            {"v": f"{_safe_rate_pct(tot_c, tot_s)}%" if tot_s > 0 else "-", "s": 25},
+            {"v": f"{_safe_rate_pct(tot_c, tot_d)}%" if tot_d > 0 else "-", "s": 25},
             {"v": tot_tb, "s": 25},
             {"v": f"{_safe_rate_pct(tot_tb, tot_s)}%" if tot_s > 0 else "-", "s": 25},
             {"v": tot_pb, "s": 25},
@@ -9295,7 +9382,7 @@ def _build_vdm_dimension_csv_rows(rows: list[dict], entity_header: str) -> str:
             "Delivered": d_v,
             "Delivery %": _safe_rate_pct(d_v, s_v) if s_v > 0 else "",
             "Complaints": c_v,
-            "Complaint %": _safe_rate_pct(c_v, s_v) if s_v > 0 else "",
+            "Complaint %": _safe_rate_pct(c_v, d_v) if d_v > 0 else "",
             "Transient bounces": tb_v,
             "Transient bounce %": _safe_rate_pct(tb_v, s_v) if s_v > 0 else "",
             "Permanent bounces": pb_v,
@@ -9366,7 +9453,7 @@ def _build_csv_for_scope(
                     "Delivered": d_v,
                     "Delivery %": _safe_rate_pct(d_v, s_v) if s_v > 0 else "",
                     "Complaints": c_v,
-                    "Complaint %": _safe_rate_pct(c_v, s_v) if s_v > 0 else "",
+                    "Complaint %": _safe_rate_pct(c_v, d_v) if d_v > 0 else "",
                     "Transient bounces": tb_v,
                     "Transient bounce %": _safe_rate_pct(tb_v, s_v) if s_v > 0 else "",
                     "Permanent bounces": pb_v,
@@ -9766,7 +9853,7 @@ def _build_ses_vdm_xlsx_workbook(ctx: dict) -> Tuple[bytes, int, str]:
         stat_rows = [
             [{"v": "📊 Sent", "s": 26}, {"v": s_cnt, "s": 25}, {"v": s_cnt, "s": 9 if d_cnt else 6}, {"v": "-", "s": 8}, *([{"v": "", "s": 5}] * 10)],
             [{"v": "✅ Delivered", "s": 26}, {"v": s_cnt, "s": 6}, {"v": d_cnt, "s": 9}, {"v": f"{_safe_rate_pct(d_cnt, s_cnt)}%" if s_cnt else "-", "s": 10}, *([{"v": "", "s": 4}] * 10)],
-            [{"v": "🚨 Complaints", "s": 26}, {"v": s_cnt, "s": 7}, {"v": 0, "s": 7}, {"v": "", "s": 8}, {"v": c_cnt, "s": 11 if c_cnt else 7}, {"v": f"{_safe_rate_pct(c_cnt, s_cnt)}%" if s_cnt else "-", "s": 12 if c_cnt else 8}, *([{"v": "", "s": 5}] * 8)],
+            [{"v": "🚨 Complaints", "s": 26}, {"v": s_cnt, "s": 7}, {"v": 0, "s": 7}, {"v": "", "s": 8}, {"v": c_cnt, "s": 11 if c_cnt else 7}, {"v": f"{_safe_rate_pct(c_cnt, d_cnt)}%" if d_cnt else "-", "s": 12 if c_cnt else 8}, *([{"v": "", "s": 5}] * 8)],
             [{"v": "⏳ Transient bounces", "s": 26}, {"v": s_cnt, "s": 6}, *([{"v": "", "s": 4}] * 4), {"v": tb_cnt, "s": 13 if tb_cnt else 6}, {"v": f"{_safe_rate_pct(tb_cnt, s_cnt)}%" if s_cnt else "-", "s": 14 if tb_cnt else 8}, *([{"v": "", "s": 4}] * 6)],
             [{"v": "⛔ Permanent bounces", "s": 26}, {"v": s_cnt, "s": 7}, *([{"v": "", "s": 5}] * 6), {"v": pb_cnt, "s": 15 if pb_cnt else 7}, {"v": f"{_safe_rate_pct(pb_cnt, s_cnt)}%" if s_cnt else "-", "s": 16 if pb_cnt else 8}, *([{"v": "", "s": 5}] * 4)],
             [{"v": "👁️ Opens", "s": 26}, {"v": d_cnt, "s": 6}, *([{"v": "", "s": 4}] * 8), {"v": o_cnt, "s": 17 if o_cnt else 6}, {"v": f"{_safe_rate_pct(o_cnt, d_cnt)}%" if o_cnt and d_cnt else "-", "s": 18 if o_cnt else 8}, *([{"v": "", "s": 4}] * 2)],
