@@ -2375,12 +2375,6 @@
                   <button type="button" onclick="downloadSesInventoryCsv()" class="keep-white px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">⬇ Download CSV</button>
                 </div>
               </div>
-              <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <label class="flex items-center gap-1.5 cursor-pointer font-semibold text-rose-300">
-                  <input type="checkbox" id="sesInvDeleteCfCheckbox" class="rounded" /> Also delete SES DNS records from Cloudflare (auto-detaches SES Tenants cleanly)
-                </label>
-                <button type="button" id="btnDelSesSelectedIds" onclick="deleteSelectedSesResources('identities')" disabled class="keep-white px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-45 text-white text-xs font-extrabold shadow">🗑 Delete Selected Domains (0)</button>
-              </div>
               <div class="max-h-72 overflow-y-auto overflow-x-auto rounded-xl border border-slate-800 bg-slate-950">
                 <table class="w-full text-left border-collapse text-xs">
                   <thead>
@@ -14534,8 +14528,8 @@
             "**Root SPF** only removes `include:amazonses.com`; other senders stay. The record is deleted only if nothing else is left in it. MAIL FROM cleanup uses the MAIL FROM subdomain from the Enroll options (default `mail`).",
             "With no record type ticked, Cloudflare is not touched (the SES identities are still deleted).",
             "If a domain is attached to an SES tenant, Tab 11 detaches it automatically and the result says **(Detached tenant: ...)**.",
-            "**From the inventory**: tick identities and click **🗑 Delete Selected Domains (n)**, or tick tenants and click **🗑 Delete Selected Tenants (n)**. Keep **Detach resources before deleting tenant** ticked. A pop-up asks you to confirm.",
-            "For Cloudflare cleanup with control over record types, use the **Delete Domains from SES** mode rather than the inventory's delete button."
+            "**From the inventory**: tick tenants and click **🗑 Delete Selected Tenants (n)**. (Domains are deleted with **Delete Domains from SES** above.) Keep **Detach resources before deleting tenant** ticked. A pop-up asks you to confirm.",
+            "The domain list in the inventory has no delete button; it is for viewing, copying and CSV download."
           ]
         ],
         commonErrors: [
