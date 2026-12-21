@@ -88,6 +88,14 @@
       background-color: #e2e8f0 !important;
       color: #0f172a !important;
     }
+    /* Table rows: semi-transparent dark hover tints (made for dark mode) become a light highlight,
+       so the row text stays readable under the cursor. Text colours are left as they are. */
+    body.theme-light .hover\:bg-slate-900\/60:hover,
+    body.theme-light .hover\:bg-slate-900\/40:hover,
+    body.theme-light .hover\:bg-slate-800\/60:hover,
+    body.theme-light .hover\:bg-slate-800\/40:hover {
+      background-color: #eef4fb !important;
+    }
     body.theme-light input,
     body.theme-light select,
     body.theme-light textarea {
