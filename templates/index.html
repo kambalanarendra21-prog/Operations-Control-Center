@@ -2384,7 +2384,7 @@
                   <button type="button" onclick="downloadSesInventoryCsv()" class="keep-white h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">⬇ Download CSV</button>
                 </div>
               </div>
-              <div class="max-h-72 overflow-y-auto overflow-x-auto rounded-xl border border-slate-800 bg-slate-950">
+              <div class="max-h-[75vh] overflow-y-auto overflow-x-auto rounded-xl border border-slate-800 bg-slate-950">
                 <table class="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr class="bg-slate-900 text-slate-400 text-[10px] uppercase tracking-wider border-b border-slate-800 whitespace-nowrap sticky top-0 z-10">
@@ -2410,7 +2410,7 @@
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <span class="text-xs font-bold text-purple-300">🏢 AWS SES Tenants (<span id="sesInvTenantCount">0</span>)</span>
               </div>
-              <div class="max-h-60 overflow-y-auto overflow-x-auto rounded-xl border border-slate-800 bg-slate-950">
+              <div class="max-h-[60vh] overflow-y-auto overflow-x-auto rounded-xl border border-slate-800 bg-slate-950">
                 <table class="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr class="bg-slate-900 text-slate-400 text-[10px] uppercase tracking-wider border-b border-slate-800 whitespace-nowrap sticky top-0 z-10">
@@ -2429,7 +2429,7 @@
 
             <div id="sesInvConfigSetsBox" class="hidden rounded-xl p-3 bg-slate-900 border border-slate-800 space-y-2">
               <div class="text-xs font-bold text-emerald-300">⚙️ Configuration Sets (<span id="sesInvCsCount">0</span>)</div>
-              <div id="sesInvCsList" class="max-h-72 overflow-y-auto overflow-x-auto rounded-xl border border-slate-800 bg-slate-950"></div>
+              <div id="sesInvCsList" class="max-h-[70vh] overflow-y-auto overflow-x-auto rounded-xl border border-slate-800 bg-slate-950"></div>
             </div>
 
             <div id="sesInvIpsBox" class="hidden rounded-xl p-3 bg-slate-900 border border-slate-800 space-y-2">
@@ -2438,7 +2438,7 @@
               </div>
               <div id="sesInvIpsNote" class="text-[11px] text-slate-400"></div>
               <div id="sesInvPoolsList" class="flex flex-wrap gap-1.5 text-[11px]"></div>
-              <div id="sesInvIpsTableWrap" class="max-h-72 overflow-y-auto overflow-x-auto rounded-xl border border-slate-800 bg-slate-950"></div>
+              <div id="sesInvIpsTableWrap" class="max-h-[70vh] overflow-y-auto overflow-x-auto rounded-xl border border-slate-800 bg-slate-950"></div>
             </div>
           </div>
         </div>
@@ -4739,7 +4739,7 @@
         const children = Array.from(panel.children);
         children.forEach(el => {
           const isCfBar = el.classList.contains("cf-cred-bar");
-          const isFullWidthResultSlot = el.id === "results-slot-s3" || el.id === "results-slot-renew" || el.id === "results-slot-gws";
+          const isFullWidthResultSlot = el.id === "results-slot-s3" || el.id === "results-slot-renew" || el.id === "results-slot-gws" || el.id === "results-slot-ses";
           const isServiceBar =
             el.tagName === "DIV" &&
             !el.id.startsWith("results-slot-") &&
@@ -4767,11 +4767,16 @@
         splitWrap.appendChild(leftMain);
         splitWrap.appendChild(rightApi);
 
-        const fullWidthSlot = panel.querySelector("#results-slot-s3, #results-slot-renew, #results-slot-gws");
+        const fullWidthSlot = panel.querySelector("#results-slot-s3, #results-slot-renew, #results-slot-gws, #results-slot-ses");
         if (fullWidthSlot) {
           panel.insertBefore(splitWrap, fullWidthSlot);
         } else {
           panel.appendChild(splitWrap);
+        }
+        // Tab 11: the SES inventory (domains, tenants, config sets, IPs) uses the full page width below the form + sidebar.
+        if (tabId === "ses") {
+          const inv = document.getElementById("sesInventorySection");
+          if (inv) panel.insertBefore(inv, fullWidthSlot || splitWrap.nextSibling);
         }
         panel.dataset.apiRightOrganized = "true";
       });
