@@ -2400,20 +2400,11 @@
             <div id="sesInvTenantsBox" class="hidden rounded-xl p-3 bg-slate-900 border border-slate-800 space-y-2.5">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <span class="text-xs font-bold text-purple-300">🏢 AWS SES Tenants (<span id="sesInvTenantCount">0</span>)</span>
-                <div class="flex flex-wrap items-center gap-2 text-[11px]">
-                  <label class="flex items-center gap-1.5 cursor-pointer font-semibold text-amber-300">
-                    <input type="checkbox" id="sesInvDetachTenantResCheckbox" checked class="rounded" /> Detach resources before deleting tenant
-                  </label>
-                  <button type="button" onclick="toggleAllSesTenants(true)" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 font-bold">Select All</button>
-                  <button type="button" onclick="toggleAllSesTenants(false)" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold">Clear</button>
-                  <button type="button" id="btnDelSesSelectedTenants" onclick="deleteSelectedSesResources('tenants')" disabled class="keep-white px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-45 text-white text-xs font-extrabold shadow">🗑 Delete Selected Tenants (0)</button>
-                </div>
               </div>
               <div class="max-h-60 overflow-y-auto overflow-x-auto rounded-xl border border-slate-800 bg-slate-950">
                 <table class="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr class="bg-slate-900 text-slate-400 text-[10px] uppercase tracking-wider border-b border-slate-800">
-                      <th class="py-2 px-2 w-8">Sel</th>
                       <th class="py-2 px-2">#</th>
                       <th class="py-2 px-2">Tenant Name</th>
                       <th class="py-2 px-2">Tenant ID</th>
@@ -6206,11 +6197,9 @@
       }
       box.classList.remove("hidden");
       tbody.innerHTML = sesInvTenants.map((t, idx) => {
-        const chk = sesInvSelectedTenants.has(t.tenant_name) ? "checked" : "";
         const resTxt = (t.resources || []).slice(0, 8).join(", ") + ((t.resources || []).length > 8 ? ` +${t.resources.length - 8} more` : "");
         return `
           <tr class="border-b border-slate-800 hover:bg-slate-800/40">
-            <td class="py-1.5 px-2"><input type="checkbox" ${chk} onchange="toggleSesInvTenantRow('${escapeHtmlS3(t.tenant_name)}', this.checked)" class="rounded" /></td>
             <td class="py-1.5 px-2 font-mono text-[11px] text-slate-400">${idx + 1}</td>
             <td class="py-1.5 px-2 font-mono text-[11px] font-bold text-purple-300">${escapeHtmlS3(t.tenant_name)}</td>
             <td class="py-1.5 px-2 font-mono text-[10px] text-slate-400">${escapeHtmlS3(t.tenant_id || "-")}</td>
@@ -14528,8 +14517,7 @@
             "**Root SPF** only removes `include:amazonses.com`; other senders stay. The record is deleted only if nothing else is left in it. MAIL FROM cleanup uses the MAIL FROM subdomain from the Enroll options (default `mail`).",
             "With no record type ticked, Cloudflare is not touched (the SES identities are still deleted).",
             "If a domain is attached to an SES tenant, Tab 11 detaches it automatically and the result says **(Detached tenant: ...)**.",
-            "**From the inventory**: tick tenants and click **🗑 Delete Selected Tenants (n)**. (Domains are deleted with **Delete Domains from SES** above.) Keep **Detach resources before deleting tenant** ticked. A pop-up asks you to confirm.",
-            "The domain list in the inventory has no delete button; it is for viewing, copying and CSV download."
+            "**The inventory is view-only**: domains and tenants cannot be deleted from it; use it for viewing, copying and CSV download. Delete domains with **Delete Domains from SES** above."
           ]
         ],
         commonErrors: [
@@ -14540,7 +14528,7 @@
           { err: "Not Verified (DKIM: PENDING)", fix: "Normal right after enrolling. Wait 5–15 minutes (AWS allows up to 72 hours) and run **Check Verification & DKIM Status Only** again. Do not delete the DKIM CNAMEs." },
           { err: "Not Enrolled in This SES Region", fix: "The domain is not an identity in the selected region. Pick the region you enrolled it in, or enroll it in this region." },
           { err: "Sandbox (in the details or ⚠ Sandbox in the inventory)", fix: "The AWS account can only send to verified addresses and has a low quota. Request production access in the AWS SES console for that region." },
-          { err: "SES Delete Err: ... BadRequestException", fix: "Tab 11 already tries to detach tenants and clear the configuration set. If it still fails, use **🔍 Fetch SES Inventory** to find the tenant, delete it with **Detach resources before deleting tenant** ticked, then delete the domain again." }
+          { err: "SES Delete Err: ... BadRequestException", fix: "Tab 11 already tries to detach tenants and clear the configuration set. If it still fails, use **🔍 Fetch SES Inventory** to find the tenant the domain is attached to, remove it from that tenant in the AWS SES console, then delete the domain again." }
         ],
         links: [
           { label: "AWS SES Console", url: "https://console.aws.amazon.com/ses/" },
