@@ -2163,9 +2163,9 @@
       <div class="cf-cred-bar bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-lg"></div>
 
       <div class="bg-slate-900 border border-amber-500/35 rounded-2xl p-4 shadow-lg space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <span class="text-xs font-bold uppercase tracking-wider text-amber-400">📨 Saved AWS SES IAM Account</span>
-          <select id="sesSavedSelect" onchange="applySavedServiceCred('ses')" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs font-mono"></select>
+        <div class="space-y-2">
+          <span class="block text-xs font-bold uppercase tracking-wider text-amber-400">📨 Saved AWS SES IAM Account</span>
+          <select id="sesSavedSelect" onchange="applySavedServiceCred('ses')" class="w-full h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs font-mono"></select>
         </div>
         <div class="grid grid-cols-1 md:grid-cols-5 gap-2.5 items-end">
           <input type="text" id="sesLabelInput" placeholder="SES Account Label" class="h-9 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs" />
@@ -2303,40 +2303,49 @@
 
         <div id="sesEnrollOptionsBox" class="bg-slate-950/75 border border-slate-800 rounded-xl p-4 space-y-3">
           <div class="text-[11px] font-bold uppercase tracking-wider text-orange-400">SES DNS &amp; Feedback Automation Options</div>
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-            <div class="flex flex-wrap items-center gap-2">
-              <label class="flex items-center gap-2 font-semibold text-slate-200 cursor-pointer">
-                <input type="checkbox" name="enable_mail_from" value="true" checked class="rounded" /> Configure Custom MAIL FROM subdomain:
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-x-4 gap-y-3 text-xs items-start">
+            <div class="space-y-1.5 min-w-0">
+              <label class="flex items-center gap-2 h-5 font-semibold text-slate-200 cursor-pointer">
+                <input type="checkbox" name="enable_mail_from" value="true" checked class="rounded" /> Custom MAIL FROM subdomain
               </label>
-              <input type="text" name="mail_from_sub" value="mail" class="w-24 h-8 bg-slate-900 border border-slate-700 rounded-lg px-2 font-mono text-xs" />
+              <input type="text" name="mail_from_sub" value="mail" title="MAIL FROM becomes <this>.<domain>, e.g. mail.example.com" class="w-full h-9 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-2.5 font-mono text-xs" />
             </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <label class="flex items-center gap-2 font-semibold text-slate-200 cursor-pointer">
-                <input type="checkbox" name="add_ses_dmarc" value="true" checked class="rounded" /> Ensure DMARC TXT:
+            <div class="space-y-1.5 min-w-0 lg:col-span-2">
+              <label class="flex items-center gap-2 h-5 font-semibold text-slate-200 cursor-pointer">
+                <input type="checkbox" name="add_ses_dmarc" value="true" checked class="rounded" /> Ensure DMARC TXT
               </label>
-              <select name="dmarc_policy" onchange="const r=this.form.elements['dmarc_rua']; const amz=this.value==='amazon'; r.disabled=amz; r.classList.toggle('opacity-40', amz); r.title=amz?'Not used: Amazon SES record has no rua':'';" title="Amazon SES Provided = the exact DMARC record the SES console asks you to publish" class="h-8 bg-slate-900 border border-slate-700 rounded-lg px-2 font-mono text-xs">
-                <option value="none" selected>p=none</option>
-                <option value="quarantine">p=quarantine</option>
-                <option value="reject">p=reject</option>
-                <option value="amazon">Amazon SES Provided (v=DMARC1; p=none;)</option>
-              </select>
-              <input type="text" name="dmarc_rua" placeholder="rua@domain.com" class="w-36 h-8 bg-slate-900 border border-slate-700 rounded-lg px-2 font-mono text-xs" />
-              <select name="dmarc_existing" title="What to do when the domain already has a DMARC record" class="h-8 bg-slate-900 border border-slate-700 rounded-lg px-2 text-xs font-semibold">
-                <option value="keep" selected>If DMARC exists: Keep as it is (don't add)</option>
-                <option value="replace">If DMARC exists: Replace with selected</option>
-              </select>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <select name="dmarc_policy" onchange="const r=this.form.elements['dmarc_rua']; const amz=this.value==='amazon'; r.disabled=amz; r.classList.toggle('opacity-40', amz); r.title=amz?'Not used: Amazon SES record has no rua':'';" title="Amazon SES Provided = the exact DMARC record the SES console asks you to publish" class="w-full h-9 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-2 font-mono text-xs">
+                  <option value="none" selected>p=none</option>
+                  <option value="quarantine">p=quarantine</option>
+                  <option value="reject">p=reject</option>
+                  <option value="amazon">Amazon SES Provided (v=DMARC1; p=none;)</option>
+                </select>
+                <input type="text" name="dmarc_rua" placeholder="rua@domain.com" title="Optional: where DMARC aggregate reports are sent" class="w-full h-9 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-2.5 font-mono text-xs" />
+                <select name="dmarc_existing" title="What to do when the domain already has a DMARC record" class="w-full h-9 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-2 text-xs font-semibold">
+                  <option value="keep" selected>Keep existing DMARC</option>
+                  <option value="replace">Replace existing DMARC</option>
+                </select>
+              </div>
             </div>
-          </div>
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs pt-1 items-center">
-            <label class="flex items-center gap-2 font-semibold text-slate-200 cursor-pointer">
-              <input type="checkbox" name="add_root_spf" value="true" checked class="rounded" /> Merge include:amazonses.com into root SPF
-            </label>
-            <input type="text" name="config_set_name" placeholder="Optional SES Configuration Set Name" class="h-9 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-2.5 font-mono text-xs" />
-            <input type="text" name="sns_topic_arn" placeholder="Optional SNS Topic ARN for Bounce/Complaint" class="h-9 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-2.5 font-mono text-xs" />
+            <div class="space-y-1.5 min-w-0">
+              <label class="flex items-center gap-2 h-5 font-semibold text-slate-200 cursor-pointer">
+                <input type="checkbox" name="add_root_spf" value="true" checked class="rounded" /> Merge into root SPF
+              </label>
+              <div class="h-9 flex items-center px-2.5 rounded-lg bg-slate-900/60 border border-dashed border-slate-700 font-mono text-[11px] text-slate-400 truncate">include:amazonses.com</div>
+            </div>
+            <div class="space-y-1.5 min-w-0">
+              <span class="flex items-center h-5 font-semibold text-slate-200">Configuration Set <span class="ml-1 font-normal text-slate-500">(optional)</span></span>
+              <input type="text" name="config_set_name" placeholder="e.g. Ip_set_1" class="w-full h-9 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-2.5 font-mono text-xs" />
+            </div>
+            <div class="space-y-1.5 min-w-0">
+              <span class="flex items-center h-5 font-semibold text-slate-200">SNS Topic for Bounce/Complaint <span class="ml-1 font-normal text-slate-500">(optional)</span></span>
+              <input type="text" name="sns_topic_arn" placeholder="arn:aws:sns:region:account:topic" class="w-full h-9 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-2.5 font-mono text-xs" />
+            </div>
           </div>
         </div>
 
-        <div class="space-y-2 min-w-0">
+        <div id="sesDomainsWrap" class="space-y-2 min-w-0">
           <div class="flex items-center justify-between gap-2">
             <label for="sesDomainsInput" class="text-xs font-bold uppercase tracking-wider text-slate-300 truncate">Target Domains (One per line — Unlimited)</label>
             <button type="button" onclick="cleanTextareaDomains('sesDomainsInput')" class="text-xs font-semibold px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-400 transition shrink-0 whitespace-nowrap">🧹 Clean &amp; Deduplicate</button>
@@ -2349,7 +2358,7 @@
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="min-w-0">
                 <div class="text-xs font-extrabold text-amber-300">🔍 Fetch Current AWS SES Domains, Tenants, Configuration Sets, IPs &amp; Quota</div>
-                <p class="text-[11px] text-slate-400">Inspect every domain/identity, tenant association, configuration set, sending IP / IP pool, and sending quota in the selected AWS SES region—and cleanly detach tenants &amp; delete selected items.</p>
+                <p class="text-[11px] text-slate-400">Inspect every domain/identity, tenant association, configuration set, sending IP / IP pool, and sending quota in the selected AWS SES region. View-only: copy domains or download CSV.</p>
               </div>
               <div class="flex flex-wrap items-center gap-2 shrink-0">
                 <span id="sesInvSummaryBadge" class="font-mono text-[11px] font-bold px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 text-slate-300">Not fetched yet</span>
@@ -2369,16 +2378,16 @@
                   <input type="text" id="sesInvSearchInput" oninput="renderSesInvIdentitiesTable()" placeholder="Filter domain / identity..." class="w-48 h-8 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-xs text-slate-100" />
                 </div>
                 <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
-                  <button type="button" onclick="toggleVisibleSesIdentities(true)" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 font-bold">Select Visible</button>
-                  <button type="button" onclick="toggleVisibleSesIdentities(false)" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold">Clear</button>
-                  <button type="button" onclick="copySelectedSesToBox()" class="px-2.5 py-1 rounded-lg bg-blue-600/20 border border-blue-500/40 text-blue-300 font-bold">📋 Copy to Domains Box</button>
-                  <button type="button" onclick="downloadSesInventoryCsv()" class="keep-white px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">⬇ Download CSV</button>
+                  <button type="button" onclick="toggleVisibleSesIdentities(true)" class="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 font-bold">Select Visible</button>
+                  <button type="button" onclick="toggleVisibleSesIdentities(false)" class="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold">Clear</button>
+                  <button type="button" onclick="copySelectedSesToBox()" class="h-8 px-2.5 rounded-lg bg-blue-600/20 border border-blue-500/40 text-blue-300 font-bold">📋 Copy to Domains Box</button>
+                  <button type="button" onclick="downloadSesInventoryCsv()" class="keep-white h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">⬇ Download CSV</button>
                 </div>
               </div>
               <div class="max-h-72 overflow-y-auto overflow-x-auto rounded-xl border border-slate-800 bg-slate-950">
                 <table class="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr class="bg-slate-900 text-slate-400 text-[10px] uppercase tracking-wider border-b border-slate-800">
+                    <tr class="bg-slate-900 text-slate-400 text-[10px] uppercase tracking-wider border-b border-slate-800 whitespace-nowrap sticky top-0 z-10">
                       <th class="py-2 px-2 w-8">Sel</th>
                       <th class="py-2 px-2">#</th>
                       <th class="py-2 px-2">Identity / Domain</th>
@@ -2404,7 +2413,7 @@
               <div class="max-h-60 overflow-y-auto overflow-x-auto rounded-xl border border-slate-800 bg-slate-950">
                 <table class="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr class="bg-slate-900 text-slate-400 text-[10px] uppercase tracking-wider border-b border-slate-800">
+                    <tr class="bg-slate-900 text-slate-400 text-[10px] uppercase tracking-wider border-b border-slate-800 whitespace-nowrap sticky top-0 z-10">
                       <th class="py-2 px-2">#</th>
                       <th class="py-2 px-2">Tenant Name</th>
                       <th class="py-2 px-2">Tenant ID</th>
@@ -5995,6 +6004,7 @@
       toggleSesDnsTypePicker();
       document.getElementById("sesEnrollOptionsBox")?.classList.toggle("hidden", mode !== "enroll_and_verify");
       document.getElementById("sesInventorySection")?.classList.toggle("hidden", !isInv);
+      document.getElementById("sesDomainsWrap")?.classList.toggle("hidden", isInv);   // inventory mode does not use the domain list
       const btn = document.getElementById("btnSubmitSes");
       if (btn) {
         btn.textContent = isDelete
@@ -6136,15 +6146,15 @@
           <tr class="border-b border-slate-800 hover:bg-slate-800/40">
             <td class="py-1.5 px-2"><input type="checkbox" ${chk} onchange="toggleSesInvIdentity('${escapeHtmlS3(r.identity)}', this.checked)" class="rounded" /></td>
             <td class="py-1.5 px-2 font-mono text-[11px] text-slate-400">${idx + 1}</td>
-            <td class="py-1.5 px-2 font-mono text-[11px] font-semibold text-sky-300">${escapeHtmlS3(r.identity)}</td>
-            <td class="py-1.5 px-2 text-[11px] text-slate-300">${escapeHtmlS3(r.type || "DOMAIN")}</td>
-            <td class="py-1.5 px-2">${vBadge}</td>
-            <td class="py-1.5 px-2 text-[11px] ${r.sending_enabled ? "text-emerald-300" : "text-rose-300"}">${r.sending_enabled ? "Enabled" : "Disabled"}</td>
-            <td class="py-1.5 px-2">${tHtml}</td>
-            <td class="py-1.5 px-2 font-mono text-[11px] text-emerald-300">${sesInvCsCell(r)}</td>
-            <td class="py-1.5 px-2 font-mono text-[11px] text-cyan-300">${escapeHtmlS3(r.ip_pool || "-")}</td>
-            <td class="py-1.5 px-2 font-mono text-[11px] text-slate-200">${(r.ips || []).length ? r.ips.map(escapeHtmlS3).join(", ") : `<span class="text-slate-500">${escapeHtmlS3(r.ip_mode || "Shared AWS IPs")}</span>`}</td>
-            <td class="py-1.5 px-2 text-[11px] ${r.dkim_status === "SUCCESS" ? "text-emerald-300" : "text-amber-300"}">${escapeHtmlS3(r.dkim_status || "-")}${r.detail_error ? `<div class="text-rose-300">${escapeHtmlS3(r.detail_error)}</div>` : ""}</td>
+            <td class="py-1.5 px-2 font-mono text-[11px] font-semibold text-sky-300 whitespace-nowrap">${escapeHtmlS3(r.identity)}</td>
+            <td class="py-1.5 px-2 text-[11px] text-slate-300 whitespace-nowrap">${escapeHtmlS3(r.type || "DOMAIN")}</td>
+            <td class="py-1.5 px-2 whitespace-nowrap">${vBadge}</td>
+            <td class="py-1.5 px-2 text-[11px] whitespace-nowrap ${r.sending_enabled ? "text-emerald-300" : "text-rose-300"}">${r.sending_enabled ? "Enabled" : "Disabled"}</td>
+            <td class="py-1.5 px-2 whitespace-nowrap">${tHtml}</td>
+            <td class="py-1.5 px-2 font-mono text-[11px] text-emerald-300 whitespace-nowrap">${sesInvCsCell(r)}</td>
+            <td class="py-1.5 px-2 font-mono text-[11px] text-cyan-300 whitespace-nowrap">${escapeHtmlS3(r.ip_pool || "-")}</td>
+            <td class="py-1.5 px-2 font-mono text-[11px] text-slate-200">${(r.ips || []).length ? r.ips.map(ip => `<span class="whitespace-nowrap">${escapeHtmlS3(ip)}</span>`).join(", ") : `<span class="text-slate-500 whitespace-nowrap">${escapeHtmlS3(r.ip_mode || "Shared AWS IPs")}</span>`}</td>
+            <td class="py-1.5 px-2 text-[11px] whitespace-nowrap ${r.dkim_status === "SUCCESS" ? "text-emerald-300" : "text-amber-300"}">${escapeHtmlS3(r.dkim_status || "-")}${r.detail_error ? `<div class="text-rose-300">${escapeHtmlS3(r.detail_error)}</div>` : ""}</td>
           </tr>`;
       }).join("");
       syncSesInvSelectedCounts();
@@ -6243,7 +6253,7 @@
       }).join("");
       list.innerHTML = `
         <table class="w-full text-left border-collapse text-xs">
-          <thead><tr class="bg-slate-900 text-slate-400 text-[10px] uppercase tracking-wider border-b border-slate-800">
+          <thead><tr class="bg-slate-900 text-slate-400 text-[10px] uppercase tracking-wider border-b border-slate-800 whitespace-nowrap sticky top-0 z-10">
             <th class="py-2 px-2">#</th><th class="py-2 px-2">Config Set</th><th class="py-2 px-2">Sending</th><th class="py-2 px-2">IP Pool</th>
             <th class="py-2 px-2">Sending IPs</th><th class="py-2 px-2">TLS</th><th class="py-2 px-2">Tracking Domain</th><th class="py-2 px-2">Reputation</th><th class="py-2 px-2">Event Destinations</th>
           </tr></thead>
@@ -6271,7 +6281,7 @@
       const poolCs = new Map(sesInvIpPools.map(p => [p.name, p.config_sets || []]));
       wrap.innerHTML = `
         <table class="w-full text-left border-collapse text-xs">
-          <thead><tr class="bg-slate-900 text-slate-400 text-[10px] uppercase tracking-wider border-b border-slate-800">
+          <thead><tr class="bg-slate-900 text-slate-400 text-[10px] uppercase tracking-wider border-b border-slate-800 whitespace-nowrap sticky top-0 z-10">
             <th class="py-2 px-2">#</th><th class="py-2 px-2">IP Address</th><th class="py-2 px-2">IP Pool</th><th class="py-2 px-2">Warm-up</th><th class="py-2 px-2">Warm-up %</th><th class="py-2 px-2">Config Sets Using It</th>
           </tr></thead>
           <tbody>${sesInvDedicatedIps.map((ip, i) => `
@@ -6289,7 +6299,9 @@
     window.fetchSesAccountInventory = async function () {
       const btn = document.getElementById("btnFetchSesInv");
       const badge = document.getElementById("sesInvSummaryBadge");
-      const orig = btn ? btn.textContent : "";
+      if (window.__sesInvLoading) return;   // a fetch is already running (auto-load on mode change + button click)
+      window.__sesInvLoading = true;
+      const orig = "🔍 Fetch SES Inventory";
       if (btn) { btn.disabled = true; btn.textContent = "⏳ Fetching SES Inventory..."; }
       if (badge) badge.textContent = "Loading SES domains, tenants & config sets...";
       try {
@@ -6341,6 +6353,7 @@
       } catch (err) {
         if (badge) badge.textContent = `Error: ${err.message}`;
       } finally {
+        window.__sesInvLoading = false;
         if (btn) { btn.disabled = false; btn.textContent = orig; }
       }
     };
