@@ -4767,7 +4767,8 @@
         const children = Array.from(panel.children);
         children.forEach(el => {
           const isCfBar = el.classList.contains("cf-cred-bar");
-          const isFullWidthResultSlot = el.id === "results-slot-s3" || el.id === "results-slot-renew" || el.id === "results-slot-gws" || el.id === "results-slot-ses";
+          // Every tab's results use the full page width below the form + account cards.
+          const isFullWidthResultSlot = (el.id || "").startsWith("results-slot-");
           const isServiceBar =
             el.tagName === "DIV" &&
             !el.id.startsWith("results-slot-") &&
@@ -4803,7 +4804,7 @@
           splitWrap.appendChild(rightApi);
         }
 
-        const fullWidthSlot = panel.querySelector("#results-slot-s3, #results-slot-renew, #results-slot-gws, #results-slot-ses");
+        const fullWidthSlot = panel.querySelector(':scope > [id^="results-slot-"]');
         if (fullWidthSlot) {
           panel.insertBefore(splitWrap, fullWidthSlot);
         } else {
@@ -16253,7 +16254,7 @@
         `;
         const resultsSlot = document.getElementById(`results-slot-${tabId}`);
         if (resultsSlot && resultsSlot.parentElement === panel) {
-          panel.insertBefore(drawer, resultsSlot);
+          resultsSlot.after(drawer);   // results come right below the form; the guide drawer sits under them
         } else {
           panel.appendChild(drawer);
         }
