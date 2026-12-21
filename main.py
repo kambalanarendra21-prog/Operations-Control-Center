@@ -17562,6 +17562,11 @@ def _bl_interpret(lst: dict, answers: list[str]) -> tuple[str, str, str]:
         if ip in (lst.get("refused") or {}):
             return "refused", ip, lst["refused"][ip]
     for ip in answers:
+        # 127.255.255.x is the de-facto "query refused / rate limited" answer (Spamhaus, CBL and others):
+        # never a listing.
+        if ip.startswith("127.255.255."):
+            return "refused", ip, "Query refused by the list (public/shared DNS resolver or too many queries)"
+    for ip in answers:
         if not ip.startswith("127."):
             return "invalid", ip, "Non-127.x answer: your DNS resolver rewrites NXDOMAIN, result unreliable"
     policy_codes = lst.get("policy") or set()
