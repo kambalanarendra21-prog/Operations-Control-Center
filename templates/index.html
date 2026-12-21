@@ -3490,9 +3490,10 @@
         </button>
 
         <div id="ipblResults" class="hidden space-y-3">
-          <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
             <div class="rounded-xl p-3 bg-slate-950 border border-slate-800"><div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">IPs Checked</div><div id="ipblTotal" class="text-2xl font-extrabold font-mono text-sky-400">0</div></div>
-            <div class="rounded-xl p-3 bg-slate-950 border border-rose-500/35"><div class="text-[11px] font-bold uppercase tracking-wider text-rose-400">🔴 Listed</div><div id="ipblListed" class="text-2xl font-extrabold font-mono text-rose-400">0</div></div>
+            <div class="rounded-xl p-3 bg-slate-950 border border-rose-500/35" title="The IP itself is on a blocklist"><div class="text-[11px] font-bold uppercase tracking-wider text-rose-400">🔴 Listed (this IP)</div><div id="ipblListed" class="text-2xl font-extrabold font-mono text-rose-400">0</div></div>
+            <div class="rounded-xl p-3 bg-slate-950 border border-orange-500/35" title="Only the IP's range or whole provider network is listed (UCEPROTECT L2/L3, 0spam Network), not the IP itself"><div class="text-[11px] font-bold uppercase tracking-wider text-orange-400">🟠 Network-wide only</div><div id="ipblNetwork" class="text-2xl font-extrabold font-mono text-orange-400">0</div></div>
             <div class="rounded-xl p-3 bg-slate-950 border border-emerald-500/35"><div class="text-[11px] font-bold uppercase tracking-wider text-emerald-400">🟢 Clean</div><div id="ipblClean" class="text-2xl font-extrabold font-mono text-emerald-400">0</div></div>
             <div class="rounded-xl p-3 bg-slate-950 border border-amber-500/35"><div class="text-[11px] font-bold uppercase tracking-wider text-amber-400">🟡 Unknown / Refused</div><div id="ipblUnknown" class="text-2xl font-extrabold font-mono text-amber-300">0</div></div>
           </div>
@@ -3506,17 +3507,19 @@
             <div class="flex flex-wrap items-center gap-2">
               <button type="button" onclick="ipblSetFilter('all')" class="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-100 font-bold hover:bg-slate-700">All</button>
               <button type="button" onclick="ipblSetFilter('listed')" class="keep-white px-3 py-1.5 rounded-lg bg-rose-600 text-white font-bold hover:bg-rose-500">🔴 Listed</button>
+              <button type="button" onclick="ipblSetFilter('network')" class="keep-white px-3 py-1.5 rounded-lg bg-orange-500 text-white font-bold hover:bg-orange-400">🟠 Network</button>
               <button type="button" onclick="ipblSetFilter('clean')" class="keep-white px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-bold hover:bg-emerald-500">🟢 Clean</button>
+              <button type="button" onclick="ipblSetFilter('rdns')" title="No reverse DNS, or reverse DNS that does not point back to the IP" class="px-3 py-1.5 rounded-lg bg-violet-500/20 border border-violet-500/40 text-violet-300 font-bold hover:bg-violet-500/30">⚠ rDNS Issues</button>
               <button type="button" onclick="ipblSetFilter('unknown')" class="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold hover:bg-amber-400">🟡 Unknown</button>
               <button type="button" onclick="ipblCopyListed()" class="px-3 py-1.5 rounded-lg bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 font-bold hover:bg-indigo-500/30">📋 Copy Listed IPs</button>
               <button type="button" onclick="ipblDownloadCsv()" class="keep-white px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">⬇ Download CSV</button>
             </div>
-            <input type="text" id="ipblSearch" oninput="ipblRender()" placeholder="Search IP, PTR, list..." class="w-full sm:w-56 h-9 bg-slate-950 border border-slate-700 rounded-xl px-3 text-xs text-slate-100" />
+            <input type="text" id="ipblSearch" oninput="ipblRender()" placeholder="Search IP, PTR, owner, list..." class="w-full sm:w-56 h-9 bg-slate-950 border border-slate-700 rounded-xl px-3 text-xs text-slate-100" />
           </div>
           <div class="max-h-[32rem] overflow-y-auto overflow-x-auto rounded-xl border border-slate-800 bg-slate-950">
             <table class="w-full text-left border-collapse text-xs">
               <thead><tr class="bg-slate-900 text-slate-400 text-[10px] uppercase tracking-wider border-b border-slate-800">
-                <th class="py-2 px-2">#</th><th class="py-2 px-2">IP Address</th><th class="py-2 px-2">Reverse DNS (PTR)</th><th class="py-2 px-2">Status</th><th class="py-2 px-2" title="Validity Sender Score, 0-100 (higher is better)">Sender Score</th>
+                <th class="py-2 px-2">#</th><th class="py-2 px-2">IP Address</th><th class="py-2 px-2" title="PTR record, and whether it resolves back to the same IP (forward-confirmed rDNS, expected by Gmail / Outlook)">Reverse DNS (PTR)</th><th class="py-2 px-2" title="Who owns the IP (ASN, network, country)">Owner (ASN)</th><th class="py-2 px-2">Status</th><th class="py-2 px-2" title="Validity Sender Score, 0-100 (higher is better)">Sender Score</th>
                 <th class="py-2 px-2">Listed On (Reason)</th><th class="py-2 px-2">Delist</th><th class="py-2 px-2">Notes</th>
               </tr></thead>
               <tbody id="ipblBody"></tbody>
@@ -8156,9 +8159,8 @@
     // Expands the textarea into a unique IP list (CIDR up to /22). Returns { ips, bad }.
     function ipblParse(text) {
       const ips = [], seen = new Set(), bad = [];
-      String(text || "").split(/[\s,;]+/).forEach(raw => {
-        const tok = raw.trim().replace(/^[\[("']+|[\])"']+$/g, "");
-        if (!tok) return;
+      // Picks IPs / CIDRs out of any pasted text (spreadsheet rows, logs, MXToolbox output); other words are ignored.
+      (String(text || "").match(/(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?(?![\d.]*\d)/g) || []).forEach(tok => {
         const [base, bitsRaw] = tok.split("/");
         const n = ipblIpToInt(base);
         if (n === null) { bad.push(tok); return; }
@@ -8299,9 +8301,20 @@
 
     function ipblVisibleRows() {
       const q = (document.getElementById("ipblSearch")?.value || "").trim().toLowerCase();
-      return ipblResultsList.filter(r => (ipblFilter === "all" || r.status === ipblFilter) &&
-        (!q || [r.ip, r.ptr, ...(r.listings || []).map(l => `${l.list} ${l.meaning}`)].join(" ").toLowerCase().includes(q)));
+      const match = r => ipblFilter === "all" ? true
+        : ipblFilter === "rdns" ? (r.fcrdns && r.fcrdns !== "ok")
+        : r.status === ipblFilter;
+      return ipblResultsList.filter(r => match(r) &&
+        (!q || [r.ip, r.ptr, r.asn?.asn ? `AS${r.asn.asn}` : "", r.asn?.name, r.asn?.prefix, r.asn?.country,
+          ...[...(r.listings || []), ...(r.network || [])].map(l => `${l.list} ${l.meaning}`)].join(" ").toLowerCase().includes(q)));
     }
+
+    const IPBL_FCRDNS = {
+      ok: ["✓ points back", "text-emerald-300", "The PTR name resolves back to this IP (forward-confirmed reverse DNS). Good for mail."],
+      mismatch: ["✗ does not point back", "text-rose-300", "The PTR name does not resolve back to this IP. Gmail / Outlook may distrust mail from it."],
+      no_ptr: ["✗ no PTR record", "text-rose-300", "No reverse DNS. Many mail servers reject or junk mail from IPs without a PTR record."],
+      error: ["? check failed", "text-slate-500", "Could not check the PTR name"],
+    };
 
     window.ipblRender = function () {
       const n = s => ipblResultsList.filter(r => r.status === s).length;
@@ -8309,10 +8322,11 @@
       document.getElementById("ipblListed").textContent = String(n("listed"));
       document.getElementById("ipblClean").textContent = String(n("clean"));
       document.getElementById("ipblUnknown").textContent = String(n("unknown"));
-      const order = { listed: 0, unknown: 1, clean: 2 };
-      const rows = ipblVisibleRows().slice().sort((a, b) => (order[a.status] - order[b.status]) || (b.listed_count - a.listed_count));
+      document.getElementById("ipblNetwork").textContent = String(n("network"));
+      const order = { listed: 0, network: 1, unknown: 2, clean: 3 };
+      const rows = ipblVisibleRows().slice().sort((a, b) => ((order[a.status] ?? 9) - (order[b.status] ?? 9)) || ((b.listed_count || 0) - (a.listed_count || 0)));
       const tbody = document.getElementById("ipblBody");
-      if (!rows.length) { tbody.innerHTML = `<tr><td colspan="8" class="py-4 text-center text-xs text-slate-400">No IPs match this filter.</td></tr>`; return; }
+      if (!rows.length) { tbody.innerHTML = `<tr><td colspan="9" class="py-4 text-center text-xs text-slate-400">No IPs match this filter.</td></tr>`; return; }
       const ssCell = r => {
         const s = r.senderscore || {};
         const url = s.report_url || `https://senderscore.org/assess/get-your-score/report/?lookup=${encodeURIComponent(r.ip)}&authenticated=true`;
@@ -8331,13 +8345,27 @@
         return `<span class="text-slate-500 text-[11px]" title="${escapeHtmlS3(s.note || "")}">${label}</span><div>${link}</div>`;
       };
       const badge = s => s === "listed"
-        ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300">🔴 LISTED</span>`
-        : s === "clean" ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300">🟢 CLEAN</span>`
-        : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300">🟡 UNKNOWN</span>`;
+        ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 whitespace-nowrap">🔴 LISTED</span>`
+        : s === "network" ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-500/20 text-orange-300 whitespace-nowrap" title="Only this IP's range / provider network is listed, not the IP itself">🟠 NETWORK</span>`
+        : s === "clean" ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 whitespace-nowrap">🟢 CLEAN</span>`
+        : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 whitespace-nowrap">🟡 UNKNOWN</span>`;
       tbody.innerHTML = rows.slice(0, 2048).map((r, i) => {
-        const listed = (r.listings || []).map(l => `<div><strong class="text-rose-300">${escapeHtmlS3(l.list)}</strong> <span class="text-slate-400">(${escapeHtmlS3(l.meaning)})</span></div>`).join("") || `<span class="text-slate-500">—</span>`;
+        const listed = [
+          ...(r.listings || []).map(l => `<div><strong class="text-rose-300">${escapeHtmlS3(l.list)}</strong> <span class="text-slate-400">(${escapeHtmlS3(l.meaning)})</span></div>`),
+          ...(r.network || []).map(l => `<div title="Network-wide listing: the provider's range or whole network, not this IP itself"><strong class="text-orange-300">🟠 ${escapeHtmlS3(l.list)}</strong> <span class="text-slate-400">(${escapeHtmlS3(l.meaning)})</span></div>`),
+        ].join("") || `<span class="text-slate-500">—</span>`;
         const mxt = r.mxtoolbox_url || `https://mxtoolbox.com/SuperTool.aspx?action=blacklist%3a${encodeURIComponent(r.ip)}&run=toolpage`;
-        const delist = [...new Map((r.listings || []).filter(l => l.delist).map(l => [l.delist, l])).values()]
+        const fc = IPBL_FCRDNS[r.fcrdns] || null;
+        const ptrCell = `${escapeHtmlS3(r.ptr || "—")}${fc ? `<div class="text-[10px] font-sans font-semibold ${fc[1]}" title="${escapeHtmlS3(fc[2])}">${fc[0]}</div>` : ""}`;
+        const a = r.asn || {};
+        const asnCell = a.asn
+          ? `<div class="text-slate-200" title="${escapeHtmlS3(a.name || "")}">${escapeHtmlS3((a.name || "").replace(/^[A-Z0-9-]+ - /, "") || "—")}</div><div class="text-[10px] text-slate-500 font-mono">AS${escapeHtmlS3(a.asn)} • ${escapeHtmlS3(a.prefix || "")} • ${escapeHtmlS3(a.country || "")}</div>`
+          : `<span class="text-slate-500">—</span>`;
+        const nc = (r.not_checked || []).length ? `<div class="text-[10px] text-amber-300 mt-0.5" title="These lists refused or did not answer; the result comes from the other lists">not checked: ${escapeHtmlS3(r.not_checked.join(", "))}</div>` : "";
+        const counts = r.status === "network"
+          ? `${r.network_count || 0} network-wide of ${r.lists_checked || 0}`
+          : `${r.listed_count || 0} of ${r.lists_checked || 0} lists`;
+        const delist = [...new Map([...(r.listings || []), ...(r.network || [])].filter(l => l.delist).map(l => [l.delist, l])).values()]
           .map(l => `<a href="${escapeHtmlS3(l.delist)}" target="_blank" rel="noopener" class="text-sky-300 underline whitespace-nowrap">${escapeHtmlS3(l.list)} ↗</a>`)
           .concat(`<a href="${escapeHtmlS3(mxt)}" target="_blank" rel="noopener" class="text-slate-400 underline whitespace-nowrap">MXToolbox ↗</a>`).join("<br>");
         const notes = [
@@ -8348,8 +8376,9 @@
         return `<tr class="border-b border-slate-800/70 hover:bg-slate-900/60 align-top">
           <td class="py-1.5 px-2 font-mono text-[11px] text-slate-400">${i + 1}</td>
           <td class="py-1.5 px-2 font-mono text-[11px] font-bold text-cyan-300">${escapeHtmlS3(r.ip)}</td>
-          <td class="py-1.5 px-2 font-mono text-[11px] text-slate-300">${escapeHtmlS3(r.ptr || "—")}</td>
-          <td class="py-1.5 px-2">${badge(r.status)}<div class="text-[10px] text-slate-500 mt-0.5" title="${escapeHtmlS3((r.clean_on || []).join(", "))}">${r.listed_count || 0} of ${r.lists_checked || 0} lists</div></td>
+          <td class="py-1.5 px-2 font-mono text-[11px] text-slate-300">${ptrCell}</td>
+          <td class="py-1.5 px-2 text-[11px] max-w-[200px]">${asnCell}</td>
+          <td class="py-1.5 px-2">${badge(r.status)}<div class="text-[10px] text-slate-500 mt-0.5" title="${escapeHtmlS3((r.clean_on || []).join(", "))}">${counts}</div>${nc}</td>
           <td class="py-1.5 px-2 text-[11px]">${ssCell(r)}</td>
           <td class="py-1.5 px-2 text-[11px]">${listed}</td>
           <td class="py-1.5 px-2 text-[11px]">${delist}</td>
@@ -8371,10 +8400,12 @@
         if (/^[=+\-@]/.test(s)) s = "'" + s;
         return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
       };
-      const head = ["IP Address", "Reverse DNS (PTR)", "Status", "Sender Score", "Sender Score Rating", "Sender Score Volume", "Sender Score 30d Change", "Sender Score Status", "Sender Score Report", "Listed Count", "Listed On", "Reasons", "Delist Links", "Policy Notes (PBL)", "Refused / Errors", "Clean On", "Checked At"];
+      const head = ["IP Address", "Reverse DNS (PTR)", "PTR Points Back (FCrDNS)", "ASN", "Owner", "Network Prefix", "Country", "Status", "Sender Score", "Sender Score Rating", "Sender Score Volume", "Sender Score 30d Change", "Sender Score Status", "Sender Score Report", "Listed Count", "Listed On", "Reasons", "Network-wide Listings", "Delist Links", "Policy Notes", "Refused / Errors", "Not Checked", "Clean On", "Checked At"];
       const at = new Date().toISOString();
       const lines = [head.map(q).join(",")].concat(ipblResultsList.map(r => [
-        r.ip, r.ptr, r.status.toUpperCase(),
+        r.ip, r.ptr, ({ ok: "Yes", mismatch: "No (mismatch)", no_ptr: "No PTR", error: "Check failed" })[r.fcrdns] || "",
+        r.asn?.asn ? `AS${r.asn.asn}` : "", r.asn?.name || "", r.asn?.prefix || "", r.asn?.country || "",
+        r.status.toUpperCase(),
         r.senderscore?.score ?? "",
         r.senderscore?.rating || "",
         r.senderscore?.volume_tier || "",
@@ -8384,10 +8415,11 @@
         r.listed_count,
         (r.listings || []).map(l => l.list).join("; "),
         (r.listings || []).map(l => `${l.list}: ${l.meaning}`).join("; "),
-        [...new Set((r.listings || []).map(l => l.delist).filter(Boolean))].join("; "),
+        (r.network || []).map(l => `${l.list}: ${l.meaning}`).join("; "),
+        [...new Set([...(r.listings || []), ...(r.network || [])].map(l => l.delist).filter(Boolean))].join("; "),
         (r.policy || []).map(p => `${p.list}: ${p.meaning}`).join("; "),
         [...(r.refused || []).map(p => `${p.list}: ${p.meaning}`), ...(r.errors || []).map(e => `${e.list}: ${e.error}`)].join("; "),
-        (r.clean_on || []).join("; "), at
+        (r.not_checked || []).join("; "), (r.clean_on || []).join("; "), at
       ].map(q).join(",")));
       const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
       const a = document.createElement("a");
@@ -8662,7 +8694,10 @@
       const st = blStatusOf(r);
       if (st === "na") return `<span class="text-slate-500">— not checked</span>`;
       if (st === "listed") return `<span class="keep-white px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-rose-600 text-white whitespace-nowrap">🔴 LISTED on ${r.bl.listed_count}</span>`;
-      if (st === "clean") return `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 whitespace-nowrap">🟢 Clean (${r.bl.lists_checked} checks)</span>`;
+      if (st === "clean") {
+        const nc = (r.bl.not_checked || []).length ? `<div class="text-[10px] text-amber-300 mt-0.5" title="These lists refused or did not answer; the result comes from the other lists">not checked: ${blEsc(r.bl.not_checked.join(", "))}</div>` : "";
+        return `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 whitespace-nowrap">🟢 Clean (${r.bl.lists_checked} checks)</span>${nc}`;
+      }
       return `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 border border-amber-500/40 text-amber-300 whitespace-nowrap">🟡 Unknown</span>`;
     }
 
@@ -8682,12 +8717,16 @@
         parts.push(`<div class="text-[11px] text-amber-300">⚠ ${blEsc(l.list)}: ${blEsc(l.meaning)}</div>`);
       });
       (r.bl.policy || []).forEach(l => {
+        if (l.kind === "network") {
+          parts.push(`<div class="text-[11px] text-orange-300" title="This list blocks the provider's whole IP range or network, not this IP on its own. Usually caused by other customers of the same provider.">🟠 ${blEsc(l.list)} ${blEsc(l.target)} (${blEsc(l.role)}): ${blEsc(l.meaning)}: <em>network-wide listing (provider/range), not this IP alone</em></div>`);
+          return;
+        }
         parts.push(`<div class="text-[11px] text-slate-400" title="Spamhaus PBL lists IP ranges that should not send email directly. Normal for website / CDN servers; not a spam listing.">ℹ ${blEsc(l.list)} ${blEsc(l.target)} (${blEsc(l.role)}): ${blEsc(l.meaning)}: <em>policy only, not spam</em></div>`);
       });
       (r.bl.errors || []).slice(0, 3).forEach(e => {
         parts.push(`<div class="text-[11px] text-slate-400">⚠ ${blEsc(e.list)} (${blEsc(e.target)}): ${blEsc(e.error)}</div>`);
       });
-      if (!(r.bl.listings || []).length && !(r.bl.refused || []).length && !(r.bl.errors || []).length) {
+      if (!(r.bl.listings || []).length && r.bl.status !== "unknown") {
         parts.unshift(`<span class="text-[11px] text-emerald-300">Not listed on any checked blocklist</span>`);
       }
       return `<div class="space-y-1">${parts.join("")}</div>`;

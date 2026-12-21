@@ -17454,10 +17454,10 @@ BL_IP_LISTS = [
      "codes": {"127.0.0.2": "Spam trap hits"}},
     {"id": "uceprotect1", "name": "UCEPROTECT L1", "zone": "dnsbl-1.uceprotect.net",
      "delist": "https://www.uceprotect.net/en/rblcheck.php", "codes": {"127.0.0.2": "Spam trap hits (single IP)"}},
-    {"id": "uceprotect2", "name": "UCEPROTECT L2", "zone": "dnsbl-2.uceprotect.net",
+    {"id": "uceprotect2", "name": "UCEPROTECT L2", "zone": "dnsbl-2.uceprotect.net", "level": "network",
      "delist": "https://www.uceprotect.net/en/rblcheck.php",
      "codes": {"127.0.0.2": "IP range (allocation) listed: too many spamming IPs nearby"}},
-    {"id": "uceprotect3", "name": "UCEPROTECT L3", "zone": "dnsbl-3.uceprotect.net",
+    {"id": "uceprotect3", "name": "UCEPROTECT L3", "zone": "dnsbl-3.uceprotect.net", "level": "network",
      "delist": "https://www.uceprotect.net/en/rblcheck.php",
      "codes": {"127.0.0.2": "Whole provider network (ASN) listed, not this IP alone; only the provider can fix it"}},
     {"id": "mailspike", "name": "Mailspike BL", "zone": "bl.mailspike.net", "delist": "https://mailspike.org/",
@@ -17527,6 +17527,14 @@ BL_IP_LISTS_EXTRA = [
     {"id": "servicesnet", "name": "ServicesNet (Korea)", "zone": "korea.services.net", "delist": "http://korea.services.net/",
      "codes": {"127.0.0.2": "IP is in Korean address space (country list, not a spam report)"}},
 ]
+_BL_LEVELS = {
+    "0spam_nbl": "network",
+    "spamrats_dyna": "policy", "spamrats_noptr": "policy", "abuse_ro_pbl": "policy",
+    "servicesnet": "policy", "dan_tor": "policy", "dan_torexit": "policy",
+}
+for _l in BL_IP_LISTS_EXTRA:
+    if _l["id"] in _BL_LEVELS:
+        _l["level"] = _BL_LEVELS[_l["id"]]
 for _l in BL_IP_LISTS_EXTRA:
     _l.setdefault("codes", {})
     _l["extra"] = True
@@ -17556,8 +17564,32 @@ def _bl_dns_a(name: str) -> tuple[str, list[str]]:
         return "error", [str(exc)[:80]]
 
 
+# Optional free Spamhaus DQS key (https://www.spamhaus.com/free-trial/sign-up-for-a-free-data-query-service-account/).
+# Spamhaus refuses public / cloud DNS resolvers (e.g. on Render); with a key, ZEN and DBL are queried through
+# <key>.zen.dq.spamhaus.net / <key>.dbl.dq.spamhaus.net instead and work from anywhere.
+SPAMHAUS_DQS_KEY = re.sub(r"[^a-z0-9]", "", (os.environ.get("SPAMHAUS_DQS_KEY") or "").strip().lower())
+_DQS_ZONES = {"zen.spamhaus.org": "zen.dq.spamhaus.net", "dbl.spamhaus.org": "dbl.dq.spamhaus.net"}
+
+
+def _bl_zone(lst: dict) -> str:
+    z = lst["zone"]
+    if SPAMHAUS_DQS_KEY and z in _DQS_ZONES:
+        return f"{SPAMHAUS_DQS_KEY}.{_DQS_ZONES[z]}"
+    return z
+
+
+def _bl_settle(answered: int, failed_names: list, total: int) -> tuple[str, list]:
+    """No listing found: 'clean' if most checks answered (naming the lists that did not), else 'unknown'."""
+    names = sorted(set(failed_names))
+    if total and answered >= max(1, total / 2):
+        return "clean", names
+    return "unknown", names
+
+
 def _bl_interpret(lst: dict, answers: list[str]) -> tuple[str, str, str]:
-    """Return (state, code, meaning) where state is listed|policy|refused|invalid."""
+    """Return (state, code, meaning) where state is listed|network|policy|refused|invalid.
+    network = the list flags a whole range / provider network (UCEPROTECT L2/L3 ...), not this IP itself.
+    policy  = informational list (Spamhaus PBL, Tor, dynamic IPs, country lists ...), not a spam report."""
     for ip in answers:
         if ip in (lst.get("refused") or {}):
             return "refused", ip, lst["refused"][ip]
@@ -17585,6 +17617,10 @@ def _bl_interpret(lst: dict, answers: list[str]) -> tuple[str, str, str]:
         else:
             meanings.append(f"Listed ({ip})")
     meaning = ", ".join(dict.fromkeys(m for m in meanings if m)) or "Listed"
+    if lst.get("level") == "network":
+        return "network", ", ".join(answers), meaning
+    if lst.get("level") == "policy":
+        return "policy", ", ".join(answers), meaning
     return "listed", ", ".join(answers), meaning
 
 
@@ -17803,33 +17839,42 @@ def _email_auth(domain: str, ctx: "_BlRunCtx") -> dict:
 def _bl_check_domain(domain: str, check_ips: bool, ctx: _BlRunCtx) -> dict:
     tasks: list[tuple[dict, str, str, str]] = []  # (list, query_name, target, target_role)
     for lst in BL_DOMAIN_LISTS:
-        tasks.append((lst, f"{domain}.{lst['zone']}", domain, "Domain"))
+        tasks.append((lst, f"{domain}.{_bl_zone(lst)}", domain, "Domain"))
     ips = _bl_collect_ips(domain, ctx) if check_ips else []
     for ip_item in ips:
         rev = ".".join(reversed(ip_item["ip"].split(".")))
         for lst in BL_IP_LISTS:
-            tasks.append((lst, f"{rev}.{lst['zone']}", ip_item["ip"], ip_item["role"]))
+            tasks.append((lst, f"{rev}.{_bl_zone(lst)}", ip_item["ip"], ip_item["role"]))
 
     futs = [(t, ctx.lookup(("BL", t[1]), _bl_dns_a, t[1])) for t in tasks]
     listings, refused, errors, policy = [], [], [], []
+    answered, failed_names = 0, []
     for (lst, _qname, target, role), fut in futs:
         try:
             state, answers = fut.result(timeout=20)
         except Exception as exc:
             state, answers = "error", [str(exc)[:60] or "timeout"]
         if state == "nxdomain":
+            answered += 1
             continue
         if state == "error":
             errors.append({"list": lst["name"], "target": target, "error": (answers or ["lookup failed"])[0]})
+            failed_names.append(lst["name"])
             continue
         res_state, code, meaning = _bl_interpret(lst, answers)
         item = {
             "list": lst["name"], "zone": lst["zone"], "target": target, "role": role,
             "code": code, "meaning": meaning, "delist": lst.get("delist", ""),
         }
+        if res_state in ("refused", "invalid"):
+            failed_names.append(lst["name"])
+        else:
+            answered += 1
         if res_state == "listed":
             listings.append(item)
-        elif res_state == "policy":
+        elif res_state in ("policy", "network"):
+            # Network-wide (UCEPROTECT L2/L3) and policy listings are shown as notes; they do not make the domain "Listed".
+            item["kind"] = res_state
             policy.append(item)
         elif res_state == "refused":
             refused.append(item)
@@ -17837,15 +17882,15 @@ def _bl_check_domain(domain: str, check_ips: bool, ctx: _BlRunCtx) -> dict:
             errors.append({"list": lst["name"], "target": target, "error": meaning})
 
     listings.sort(key=lambda x: (x["role"] != "Domain", x["list"], x["target"]))
+    not_checked: list = []
     if listings:
         status = "listed"
-    elif refused or errors:
-        status = "unknown"
     else:
-        status = "clean"
+        status, not_checked = _bl_settle(answered, failed_names, len(tasks))
     return {
         "checked": True,
         "status": status,
+        "not_checked": not_checked,
         "listed_count": len(listings),
         "listings": listings,
         "refused": refused,
@@ -18118,10 +18163,12 @@ async def bulk_blocklist_age(request: Request):
     def _summary(results: list[dict]) -> dict:
         warn = ""
         if any(r.get("bl", {}).get("refused") for r in results):
+            names = sorted({x["list"] for r in results for x in (r.get("bl", {}).get("refused") or [])})
             warn = (
-                "Some blocklists refused the query (usually because this PC/server uses a public DNS resolver "
-                "such as 8.8.8.8 / 1.1.1.1). Those lists show as 'Unknown', not 'Clean'. Use your ISP or a local "
-                "resolver (or a Spamhaus DQS key) for full results."
+                f"{', '.join(names)} refused the query (this PC/server uses a shared or public DNS resolver). "
+                "Results come from the other lists; affected domains show 'not checked: ...' under their status. "
+                + ("A free Spamhaus DQS key (SPAMHAUS_DQS_KEY setting) fixes Spamhaus."
+                   if not SPAMHAUS_DQS_KEY and any("Spamhaus" in n for n in names) else "")
             )
         return {
             "ok": True,
@@ -18214,10 +18261,8 @@ def _bl_parse_ips(text: str) -> tuple[list[str], list[str]]:
     """Single IPv4s and CIDR ranges (/22 or smaller) -> unique public IPv4 list, plus skipped entries."""
     import ipaddress
     ips, seen, skipped = [], set(), []
-    for tok in re.split(r"[\s,;]+", str(text or "")):
-        tok = tok.strip().strip("[]()\"'")
-        if not tok:
-            continue
+    # Pick IPs / CIDRs out of any pasted text (spreadsheet rows, logs, MXToolbox output...); other words are ignored.
+    for tok in re.findall(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2})?(?![\d.]*\d)", str(text or "")):
         try:
             if "/" in tok:
                 net = ipaddress.IPv4Network(tok, strict=False)
@@ -18247,6 +18292,41 @@ def _bl_ptr(ip: str) -> str:
         return _bl_socket.gethostbyaddr(ip)[0]
     except Exception:
         return ""
+
+
+def _bl_fcrdns(ip: str, ptr: str) -> str:
+    """Forward-confirmed reverse DNS: does the PTR hostname resolve back to this IP? ok|mismatch|no_ptr|error."""
+    if not ptr:
+        return "no_ptr"
+    state, ips = _bl_dns_a(ptr)
+    if state == "found":
+        return "ok" if ip in ips else "mismatch"
+    return "mismatch" if state == "nxdomain" else "error"
+
+
+_ASN_NAMES: dict = {}
+
+
+def _bl_asn(ip: str) -> dict:
+    """Who owns the IP: ASN, network name, prefix and country (Team Cymru IP-to-ASN over DNS)."""
+    rev = ".".join(reversed(ip.split(".")))
+    out = {"asn": "", "name": "", "prefix": "", "country": ""}
+    try:
+        recs = [a.get("data", "") for a in _bl_doh(f"{rev}.origin.asn.cymru.com", "TXT") if a.get("type") == 16]
+        if not recs:
+            return out
+        parts = [p.strip() for p in recs[0].strip('"').split("|")]
+        asn = parts[0].split()[0] if parts and parts[0] else ""
+        out.update(asn=asn, prefix=parts[1] if len(parts) > 1 else "", country=parts[2] if len(parts) > 2 else "")
+        if asn:
+            if asn not in _ASN_NAMES:
+                nr = [a.get("data", "") for a in _bl_doh(f"AS{asn}.asn.cymru.com", "TXT") if a.get("type") == 16]
+                np = [p.strip() for p in nr[0].strip('"').split("|")] if nr else []
+                _ASN_NAMES[asn] = np[4] if len(np) > 4 else ""
+            out["name"] = _ASN_NAMES[asn]
+    except Exception:
+        pass
+    return out
 
 
 SENDERSCORE_REPORT_URL = "https://senderscore.org/assess/get-your-score/report/?lookup={ip}&authenticated=true"
@@ -18458,9 +18538,11 @@ def _bl_check_ip(ip: str, ctx: _BlRunCtx) -> dict:
     rev = ".".join(reversed(ip.split(".")))
     ptr_fut = ctx.lookup(("PTR", ip), _bl_ptr, ip)
     ss_fut = ctx.lookup(("SS", ip), _senderscore, ip)
+    asn_fut = ctx.lookup(("ASN", ip), _bl_asn, ip)
     all_lists = BL_IP_LISTS + BL_IP_LISTS_EXTRA
-    futs = [(lst, ctx.lookup(("BL", f"{rev}.{lst['zone']}"), _bl_dns_a, f"{rev}.{lst['zone']}")) for lst in all_lists]
-    listings, refused, errors, policy, clean_on, extra_errors = [], [], [], [], [], []
+    futs = [(lst, ctx.lookup(("BL", f"{rev}.{_bl_zone(lst)}"), _bl_dns_a, f"{rev}.{_bl_zone(lst)}")) for lst in all_lists]
+    listings, network, refused, errors, policy, clean_on, extra_errors = [], [], [], [], [], [], []
+    answered, failed_names = 0, []
     for lst, fut in futs:
         try:
             state, answers = fut.result(timeout=20)
@@ -18468,15 +18550,23 @@ def _bl_check_ip(ip: str, ctx: _BlRunCtx) -> dict:
             state, answers = "error", [str(exc)[:60] or "timeout"]
         if state == "nxdomain":
             clean_on.append(lst["name"])
+            answered += 1
             continue
         if state == "error" or (lst.get("extra") and state == "found" and any(not a.startswith("127.") for a in answers)):
             err = {"list": lst["name"], "error": (answers or ["lookup failed"])[0]}
             (extra_errors if lst.get("extra") else errors).append(err)
+            failed_names.append(lst["name"])
             continue
         res_state, code, meaning = _bl_interpret(lst, answers)
         item = {"list": lst["name"], "zone": lst["zone"], "code": code, "meaning": meaning, "delist": lst.get("delist", "")}
+        if res_state in ("refused", "invalid"):
+            failed_names.append(lst["name"])
+        else:
+            answered += 1
         if res_state == "listed":
             listings.append(item)
+        elif res_state == "network":
+            network.append(item)
         elif res_state == "policy":
             policy.append(item)
         elif res_state == "refused":
@@ -18484,21 +18574,38 @@ def _bl_check_ip(ip: str, ctx: _BlRunCtx) -> dict:
                 {"list": lst["name"], "error": meaning} if lst.get("extra") else item)
         else:
             (extra_errors if lst.get("extra") else errors).append({"list": lst["name"], "error": meaning})
-    listings.sort(key=lambda x: (x.get("list", "").startswith("UCEPROTECT L"), x.get("list", "")))
+    listings.sort(key=lambda x: x.get("list", ""))
+    network.sort(key=lambda x: x.get("list", ""))
     try:
         ptr = ptr_fut.result(timeout=15)
     except Exception:
         ptr = ""
+    try:
+        fcrdns = _bl_fcrdns(ip, ptr)
+    except Exception:
+        fcrdns = "error"
+    try:
+        asn = asn_fut.result(timeout=15)
+    except Exception:
+        asn = {"asn": "", "name": "", "prefix": "", "country": ""}
     try:
         sscore = ss_fut.result(timeout=150)
     except Exception as exc:
         sscore = {"score": None, "status": "error", "note": f"Lookup failed: {str(exc)[:60] or 'timeout'}",
                   "report_url": SENDERSCORE_REPORT_URL.format(ip=ip), "rating": "", "volume_tier": "",
                   "trend_30d": [], "change_30d": None}
-    status = "listed" if listings else ("unknown" if (refused or errors) else "clean")
+    not_checked: list = []
+    if listings:
+        status = "listed"          # this IP itself is listed
+    elif network:
+        status = "network"         # only its range / provider network is listed (UCEPROTECT L2/L3, 0spam NBL)
+    else:
+        status, not_checked = _bl_settle(answered, failed_names, len(all_lists))
     return {
-        "ip": ip, "ptr": ptr, "status": status, "listed_count": len(listings), "senderscore": sscore,
-        "listings": listings, "policy": policy, "refused": refused, "errors": errors + extra_errors,
+        "ip": ip, "ptr": ptr, "fcrdns": fcrdns, "asn": asn, "status": status,
+        "listed_count": len(listings), "network_count": len(network), "senderscore": sscore,
+        "listings": listings, "network": network, "policy": policy, "refused": refused,
+        "errors": errors + extra_errors, "not_checked": not_checked,
         "clean_on": clean_on, "lists_checked": len(all_lists),
         "mxtoolbox_url": _MXT.format(ip=ip),
     }
@@ -18534,14 +18641,19 @@ async def bulk_ip_blocklist(request: Request):
     results = await asyncio.to_thread(_run)
     warn = ""
     if any(r["refused"] for r in results):
-        warn = ("Some blocklists refused the query (usually because this server uses a public DNS resolver such as "
-                "8.8.8.8 / 1.1.1.1). Those lists show as 'Unknown', not 'Clean'.")
+        names = sorted({x["list"] for r in results for x in r["refused"]})
+        warn = (f"{', '.join(names)} refused the query (this server uses a shared / public DNS resolver). "
+                "Results come from the other lists; those IPs show 'not checked: ...' under their status."
+                + ("" if SPAMHAUS_DQS_KEY or not any("Spamhaus" in n for n in names) else
+                   " Add a free Spamhaus DQS key as the SPAMHAUS_DQS_KEY setting to check Spamhaus too."))
     return {
         "ok": True,
         "total": len(results),
         "listed": sum(1 for r in results if r["status"] == "listed"),
         "clean": sum(1 for r in results if r["status"] == "clean"),
         "unknown": sum(1 for r in results if r["status"] == "unknown"),
+        "network": sum(1 for r in results if r["status"] == "network"),
+        "spamhaus_dqs": bool(SPAMHAUS_DQS_KEY),
         "skipped": skipped[:200],
         "resolver_warning": warn,
         "lists": [{"name": l["name"], "zone": l["zone"]} for l in BL_IP_LISTS + BL_IP_LISTS_EXTRA],
