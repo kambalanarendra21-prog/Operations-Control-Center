@@ -792,7 +792,7 @@
               <span class="text-xs font-semibold group-hover:translate-x-0.5 transition" style="color: #fb7185;">Launch ›</span>
             </div>
             <h3 class="font-bold text-sm" style="color: #fb7185;">19. Bulk Domain Blocklist &amp; Age Checker</h3>
-            <p class="text-xs text-slate-400 leading-relaxed">Check bulk domains + their website/mail IPs against 9 spam blocklists, see where &amp; why they are listed, and find each domain's current age, creation &amp; expiry date.</p>
+            <p class="text-xs text-slate-400 leading-relaxed">Check bulk domains + their website/mail IPs against 11 spam blocklists, see where &amp; why they are listed, and find each domain's current age, creation &amp; expiry date.</p>
           </div>
         </div>
       </div>
@@ -3391,7 +3391,7 @@
             <h3 class="text-base font-bold text-rose-400">🛡️ 19. Bulk Domain Blocklist &amp; Domain Age Checker</h3>
             <p class="text-xs text-slate-400 mt-0.5">Check whether domains (and their website / mail server IPs) are on spam blocklists, see exactly <strong>where</strong> they are listed and why, and find each domain's <strong>current age</strong>, creation date, expiry and registrar.</p>
           </div>
-          <span class="font-mono text-[11px] font-bold px-3 py-1 rounded-full bg-rose-500/15 border border-rose-500/35 text-rose-300 shrink-0">9 Blocklists • SPF/DMARC/DKIM/MX • RDAP/WHOIS Age • No API Key</span>
+          <span class="font-mono text-[11px] font-bold px-3 py-1 rounded-full bg-rose-500/15 border border-rose-500/35 text-rose-300 shrink-0">11 Blocklists • SPF/DMARC/DKIM/MX • RDAP/WHOIS Age • No API Key</span>
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
@@ -3445,7 +3445,7 @@
           <textarea id="blDomainsInput" rows="7" oninput="syncBlocklistDomainCount()" placeholder="example.com&#10;mydomain.net&#10;https://www.another-site.org/page (cleaned automatically)" class="w-full min-w-0 bg-slate-950 border border-slate-700 rounded-xl p-3 font-mono text-xs text-slate-100 focus:border-rose-500 focus:outline-none"></textarea>
           <div class="rounded-xl px-3 py-2 text-[11px] text-slate-400 bg-slate-950/70 border border-slate-800 leading-relaxed">
             <strong class="text-slate-200">Domain blocklists:</strong> Spamhaus DBL • SURBL • URIBL &nbsp;|&nbsp;
-            <strong class="text-slate-200">IP blocklists</strong> (website A + mail server IPs): Spamhaus ZEN • SpamCop • Barracuda • PSBL • UCEPROTECT L1 • Mailspike &nbsp;|&nbsp;
+            <strong class="text-slate-200">IP blocklists</strong> (website A + mail server IPs): Spamhaus ZEN • SpamCop • Barracuda • PSBL • UCEPROTECT L1 / L2 / L3 • Mailspike &nbsp;|&nbsp;
             <strong class="text-slate-200">Domain age:</strong> official registry RDAP, WHOIS fallback.
           </div>
         </div>
@@ -3462,7 +3462,7 @@
             <h3 class="text-base font-bold text-cyan-300">🌐 IP Blocklist Check</h3>
             <p class="text-xs text-slate-400 mt-0.5">Paste sending / server IPs (or ranges like <span class="font-mono">203.0.113.0/24</span>) to see which IP blocklists list them, why, and where to request delisting. Reverse DNS (PTR) is shown for each IP.</p>
           </div>
-          <span class="font-mono text-[11px] font-bold px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 shrink-0">6 IP Blocklists • Sender Score • PTR • Up to 2048 IPs</span>
+          <span class="font-mono text-[11px] font-bold px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 shrink-0">37 IP Blocklists • Sender Score • PTR • Up to 2048 IPs</span>
         </div>
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2 min-w-0">
@@ -3476,7 +3476,7 @@
           </div>
         </div>
         <textarea id="ipblInput" rows="5" oninput="ipblSyncCount()" placeholder="198.51.100.23&#10;203.0.113.10, 203.0.113.11&#10;192.0.2.0/28" class="w-full min-w-0 bg-slate-950 border border-slate-700 rounded-xl p-3 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"></textarea>
-        <div class="text-[11px] text-slate-400">Checked against: Spamhaus ZEN (SBL / CSS / XBL / PBL) • SpamCop • Barracuda BRBL • PSBL • UCEPROTECT L1 • Mailspike. Spamhaus PBL on its own is a policy note, not a spam listing. Private IPs (10.x, 192.168.x…) are skipped.</div>
+        <div class="text-[11px] text-slate-400">Checked against: Spamhaus ZEN (SBL / CSS / XBL / PBL) • SpamCop • Barracuda BRBL • PSBL • UCEPROTECT L1 / L2 / L3 • Mailspike, plus 29 more (DroneBL, SpamRATS, 0spam, SPFBL, GBUdb, Blocklist.de, InterServer, Spam Eating Monkey…). UCEPROTECT L3 lists a whole provider network (e.g. SendGrid), so only the provider can get it removed. Spamhaus PBL on its own is a policy note, not a spam listing. Private IPs (10.x, 192.168.x…) are skipped.</div>
         <button type="button" id="ipblRunBtn" onclick="runIpBlocklistCheck()" class="keep-white w-full py-3 rounded-xl font-extrabold text-sm text-white shadow-lg transition hover:opacity-95" style="background: linear-gradient(90deg, #0891b2, #6366f1);">
           🌐 Check IP Blocklists
         </button>
@@ -8328,8 +8328,10 @@
         : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300">🟡 UNKNOWN</span>`;
       tbody.innerHTML = rows.slice(0, 2048).map((r, i) => {
         const listed = (r.listings || []).map(l => `<div><strong class="text-rose-300">${escapeHtmlS3(l.list)}</strong> <span class="text-slate-400">(${escapeHtmlS3(l.meaning)})</span></div>`).join("") || `<span class="text-slate-500">—</span>`;
+        const mxt = r.mxtoolbox_url || `https://mxtoolbox.com/SuperTool.aspx?action=blacklist%3a${encodeURIComponent(r.ip)}&run=toolpage`;
         const delist = [...new Map((r.listings || []).filter(l => l.delist).map(l => [l.delist, l])).values()]
-          .map(l => `<a href="${escapeHtmlS3(l.delist)}" target="_blank" rel="noopener" class="text-sky-300 underline whitespace-nowrap">${escapeHtmlS3(l.list)} ↗</a>`).join("<br>") || "";
+          .map(l => `<a href="${escapeHtmlS3(l.delist)}" target="_blank" rel="noopener" class="text-sky-300 underline whitespace-nowrap">${escapeHtmlS3(l.list)} ↗</a>`)
+          .concat(`<a href="${escapeHtmlS3(mxt)}" target="_blank" rel="noopener" class="text-slate-400 underline whitespace-nowrap">MXToolbox ↗</a>`).join("<br>");
         const notes = [
           ...(r.policy || []).map(p => `ℹ ${p.list}: ${p.meaning}`),
           ...(r.refused || []).map(p => `⚠ ${p.list}: ${p.meaning}`),
@@ -10668,7 +10670,7 @@
         tab: "blcheck",
         selector: "#blDomainsInput",
         title: "🛡️ 19. Bulk Domain Blocklist & Age Checker",
-        desc: "Paste domains to check them (and their website / mail server IPs) against 9 spam blocklists, see exactly where and why each one is listed, and find every domain's current age, creation and expiry date.",
+        desc: "Paste domains to check them (and their website / mail server IPs) against 11 spam blocklists, see exactly where and why each one is listed, and find every domain's current age, creation and expiry date.",
         tip: "💡 Use 'Under 1 Year' to spot brand-new domains, the delist links to request removal, and the 🗂 Add Vertical column option in Export CSV to get each domain's industry."
       },
       {
@@ -15268,7 +15270,7 @@
       },
       blcheck: {
         label: "19. Bulk Domain Blocklist & Age Checker",
-        summary: "Check bulk domains and their website / mail server IPs against 9 spam blocklists, see exactly where and why each one is listed (with delist links), and find each domain's current age, creation date, expiry date and registrar.",
+        summary: "Check bulk domains and their website / mail server IPs against 11 spam blocklists, see exactly where and why each one is listed (with delist links), and find each domain's current age, creation date, expiry date and registrar.",
         keys: ["none"],
         workflow: [
           "[Input] Add Your Domains: Paste the domains into the [[Domains to Check box|blcheck|#blDomainsInput]], one per line, or upload a `.txt` / `.csv` file.",
@@ -15304,7 +15306,7 @@
           ],
           // STEP 3 — Check options
           [
-            "**Blocklist Depth → Domain + Website & Mail Server IPs** (default): checks the domain on **3 domain lists** (Spamhaus DBL, SURBL, URIBL), then finds the website IP (A record) and mail server IPs (MX) and checks each on **6 IP lists** (Spamhaus ZEN, SpamCop, Barracuda, PSBL, UCEPROTECT L1, Mailspike). Up to 6 IPv4 addresses per domain.",
+            "**Blocklist Depth → Domain + Website & Mail Server IPs** (default): checks the domain on **3 domain lists** (Spamhaus DBL, SURBL, URIBL), then finds the website IP (A record) and mail server IPs (MX) and checks each on **8 IP lists** (Spamhaus ZEN, SpamCop, Barracuda, PSBL, UCEPROTECT L1 / L2 / L3, Mailspike). Up to 6 IPv4 addresses per domain.",
             "**Blocklist Depth → Domain Name Only (Faster)**: only the 3 domain lists. Good for very big lists.",
             "**Email Records → Check SPF / DMARC / DKIM / MX** (default): also reads each domain's email DNS records. Choose **Skip Email Records** if you don't need them.",
             "**Concurrency** = how many domains are checked at the same time. **20 (Balanced)** is the default. Pick **10 (Gentle)** if many results come back Unknown, or **40 (Fast)** for very big lists.",

@@ -17454,9 +17454,56 @@ BL_IP_LISTS = [
      "codes": {"127.0.0.2": "Spam trap hits"}},
     {"id": "uceprotect1", "name": "UCEPROTECT L1", "zone": "dnsbl-1.uceprotect.net",
      "delist": "https://www.uceprotect.net/en/rblcheck.php", "codes": {"127.0.0.2": "Spam trap hits (single IP)"}},
+    {"id": "uceprotect2", "name": "UCEPROTECT L2", "zone": "dnsbl-2.uceprotect.net",
+     "delist": "https://www.uceprotect.net/en/rblcheck.php",
+     "codes": {"127.0.0.2": "IP range (allocation) listed: too many spamming IPs nearby"}},
+    {"id": "uceprotect3", "name": "UCEPROTECT L3", "zone": "dnsbl-3.uceprotect.net",
+     "delist": "https://www.uceprotect.net/en/rblcheck.php",
+     "codes": {"127.0.0.2": "Whole provider network (ASN) listed, not this IP alone; only the provider can fix it"}},
     {"id": "mailspike", "name": "Mailspike BL", "zone": "bl.mailspike.net", "delist": "https://mailspike.org/",
      "codes": {"127.0.0.2": "Poor sending reputation"}},
 ]
+
+# Extra IP blocklists, used by the Tab 19 "IP Blocklist Check" only (each one was checked to answer
+# 127.0.0.2 = listed and 127.0.0.1 = not listed). Lookup errors here go to Notes and never turn a
+# result "Unknown" on their own; only a real listing counts.
+_MXT = "https://mxtoolbox.com/SuperTool.aspx?action=blacklist%3a{ip}&run=toolpage"
+BL_IP_LISTS_EXTRA = [
+    {"id": "dronebl", "name": "DroneBL", "zone": "dnsbl.dronebl.org", "delist": "https://dronebl.org/lookup"},
+    {"id": "s5h", "name": "S5H All", "zone": "all.s5h.net", "delist": "https://www.usenix.org.uk/content/rbl.html"},
+    {"id": "spfbl", "name": "SPFBL", "zone": "dnsbl.spfbl.net", "delist": "https://spfbl.net/en/delist/"},
+    {"id": "gbudb", "name": "GBUdb Truncate", "zone": "truncate.gbudb.net", "delist": "https://www.gbudb.com/truncate/"},
+    {"id": "0spam_bl", "name": "0spam BL", "zone": "bl.0spam.org", "delist": "https://0spam.org/"},
+    {"id": "0spam_rbl", "name": "0spam RBL", "zone": "rbl.0spam.org", "delist": "https://0spam.org/"},
+    {"id": "anonmails", "name": "Anonmails DNSBL", "zone": "spam.dnsbl.anonmails.de", "delist": "https://anonmails.de/dnsbl.php"},
+    {"id": "blocklist_de", "name": "Blocklist.de", "zone": "bl.blocklist.de", "delist": "https://www.blocklist.de/en/delist.html"},
+    {"id": "justspam", "name": "JustSpam", "zone": "dnsbl.justspam.org", "delist": "http://www.justspam.org/"},
+    {"id": "backscatterer", "name": "Backscatterer", "zone": "ips.backscatterer.org", "delist": "https://www.backscatterer.org/"},
+    {"id": "nordspam", "name": "NordSpam", "zone": "bl.nordspam.com", "delist": "https://www.nordspam.com/"},
+    {"id": "interserver", "name": "InterServer RBL", "zone": "rbl.interserver.net", "delist": "https://rbl.interserver.net/"},
+    {"id": "spamrats_spam", "name": "SpamRATS Spam", "zone": "spam.spamrats.com", "delist": "https://www.spamrats.com/removal.php"},
+    {"id": "spamrats_dyna", "name": "SpamRATS Dyna", "zone": "dyna.spamrats.com", "delist": "https://www.spamrats.com/removal.php",
+     "codes": {"127.0.0.36": "Looks like a dynamic / home IP with no proper reverse DNS"}},
+    {"id": "spamrats_noptr", "name": "SpamRATS NoPtr", "zone": "noptr.spamrats.com", "delist": "https://www.spamrats.com/removal.php",
+     "codes": {"127.0.0.37": "No reverse DNS (PTR) record"}},
+    {"id": "suomispam", "name": "SuomiSpam", "zone": "bl.suomispam.net", "delist": "https://suomispam.net/"},
+    {"id": "mxrbl", "name": "MXRBL", "zone": "bl.mxrbl.com", "delist": "https://mxrbl.com/"},
+    {"id": "ttk", "name": "TTK Singular", "zone": "singular.ttk.pte.hu", "delist": "https://www.ttk.pte.hu/"},
+    {"id": "zapbl", "name": "ZapBL", "zone": "dnsbl.zapbl.net", "delist": "https://zapbl.net/"},
+    {"id": "kempt", "name": "Kempt.net", "zone": "dnsbl.kempt.net", "delist": "http://www.kempt.net/"},
+    {"id": "sem_black", "name": "SEM Black", "zone": "bl.spameatingmonkey.net", "delist": "https://spameatingmonkey.com/"},
+    {"id": "sem_backscatter", "name": "SEM Backscatter", "zone": "backscatter.spameatingmonkey.net", "delist": "https://spameatingmonkey.com/"},
+    {"id": "brukalai_black", "name": "Brukalai Black", "zone": "black.dnsbl.brukalai.lt", "delist": "https://dnsbl.brukalai.lt/"},
+    {"id": "brukalai_light", "name": "Brukalai Light", "zone": "light.dnsbl.brukalai.lt", "delist": "https://dnsbl.brukalai.lt/"},
+    {"id": "schulte", "name": "Schulte RBL", "zone": "rbl.schulte.org", "delist": "https://rbl.schulte.org/"},
+    {"id": "jippg", "name": "JIPPG Mail-Abuse", "zone": "mail-abuse.blacklist.jippg.org", "delist": "http://blacklist.jippg.org/"},
+    {"id": "fabel", "name": "Fabel Spamsources", "zone": "spamsources.fabel.dk", "delist": "https://www.spamsources.fabel.dk/"},
+    {"id": "abuse_ro", "name": "Abuse.ro RBL", "zone": "rbl.abuse.ro", "delist": "https://abuse.ro/"},
+    {"id": "scientificspam", "name": "Scientific Spam", "zone": "bl.scientificspam.net", "delist": "https://scientificspam.net/"},
+]
+for _l in BL_IP_LISTS_EXTRA:
+    _l.setdefault("codes", {})
+    _l["extra"] = True
 
 _BL_NOT_FOUND_ERRNOS = {
     getattr(_bl_socket, "EAI_NONAME", -2), getattr(_bl_socket, "EAI_NODATA", -5),
@@ -18380,8 +18427,9 @@ def _bl_check_ip(ip: str, ctx: _BlRunCtx) -> dict:
     rev = ".".join(reversed(ip.split(".")))
     ptr_fut = ctx.lookup(("PTR", ip), _bl_ptr, ip)
     ss_fut = ctx.lookup(("SS", ip), _senderscore, ip)
-    futs = [(lst, ctx.lookup(("BL", f"{rev}.{lst['zone']}"), _bl_dns_a, f"{rev}.{lst['zone']}")) for lst in BL_IP_LISTS]
-    listings, refused, errors, policy, clean_on = [], [], [], [], []
+    all_lists = BL_IP_LISTS + BL_IP_LISTS_EXTRA
+    futs = [(lst, ctx.lookup(("BL", f"{rev}.{lst['zone']}"), _bl_dns_a, f"{rev}.{lst['zone']}")) for lst in all_lists]
+    listings, refused, errors, policy, clean_on, extra_errors = [], [], [], [], [], []
     for lst, fut in futs:
         try:
             state, answers = fut.result(timeout=20)
@@ -18390,8 +18438,9 @@ def _bl_check_ip(ip: str, ctx: _BlRunCtx) -> dict:
         if state == "nxdomain":
             clean_on.append(lst["name"])
             continue
-        if state == "error":
-            errors.append({"list": lst["name"], "error": (answers or ["lookup failed"])[0]})
+        if state == "error" or (lst.get("extra") and state == "found" and any(not a.startswith("127.") for a in answers)):
+            err = {"list": lst["name"], "error": (answers or ["lookup failed"])[0]}
+            (extra_errors if lst.get("extra") else errors).append(err)
             continue
         res_state, code, meaning = _bl_interpret(lst, answers)
         item = {"list": lst["name"], "zone": lst["zone"], "code": code, "meaning": meaning, "delist": lst.get("delist", "")}
@@ -18400,9 +18449,11 @@ def _bl_check_ip(ip: str, ctx: _BlRunCtx) -> dict:
         elif res_state == "policy":
             policy.append(item)
         elif res_state == "refused":
-            refused.append(item)
+            (extra_errors if lst.get("extra") else refused).append(
+                {"list": lst["name"], "error": meaning} if lst.get("extra") else item)
         else:
-            errors.append({"list": lst["name"], "error": meaning})
+            (extra_errors if lst.get("extra") else errors).append({"list": lst["name"], "error": meaning})
+    listings.sort(key=lambda x: (x.get("list", "").startswith("UCEPROTECT L"), x.get("list", "")))
     try:
         ptr = ptr_fut.result(timeout=15)
     except Exception:
@@ -18416,8 +18467,9 @@ def _bl_check_ip(ip: str, ctx: _BlRunCtx) -> dict:
     status = "listed" if listings else ("unknown" if (refused or errors) else "clean")
     return {
         "ip": ip, "ptr": ptr, "status": status, "listed_count": len(listings), "senderscore": sscore,
-        "listings": listings, "policy": policy, "refused": refused, "errors": errors,
-        "clean_on": clean_on, "lists_checked": len(BL_IP_LISTS),
+        "listings": listings, "policy": policy, "refused": refused, "errors": errors + extra_errors,
+        "clean_on": clean_on, "lists_checked": len(all_lists),
+        "mxtoolbox_url": _MXT.format(ip=ip),
     }
 
 
@@ -18461,7 +18513,7 @@ async def bulk_ip_blocklist(request: Request):
         "unknown": sum(1 for r in results if r["status"] == "unknown"),
         "skipped": skipped[:200],
         "resolver_warning": warn,
-        "lists": [{"name": l["name"], "zone": l["zone"]} for l in BL_IP_LISTS],
+        "lists": [{"name": l["name"], "zone": l["zone"]} for l in BL_IP_LISTS + BL_IP_LISTS_EXTRA],
         "results": results,
     }
 
