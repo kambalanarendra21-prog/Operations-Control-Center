@@ -2364,6 +2364,7 @@
                   <button type="button" onclick="toggleVisibleSesIdentities(true)" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 font-bold">Select Visible</button>
                   <button type="button" onclick="toggleVisibleSesIdentities(false)" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold">Clear</button>
                   <button type="button" onclick="copySelectedSesToBox()" class="px-2.5 py-1 rounded-lg bg-blue-600/20 border border-blue-500/40 text-blue-300 font-bold">📋 Copy to Domains Box</button>
+                  <button type="button" onclick="downloadSesInventoryCsv()" class="keep-white px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">⬇ Download CSV</button>
                 </div>
               </div>
               <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -2383,6 +2384,10 @@
                       <th class="py-2 px-2">Verification</th>
                       <th class="py-2 px-2">Sending</th>
                       <th class="py-2 px-2">Assigned Tenant(s)</th>
+                      <th class="py-2 px-2">Config Set</th>
+                      <th class="py-2 px-2">IP Pool</th>
+                      <th class="py-2 px-2">Sending IPs</th>
+                      <th class="py-2 px-2">DKIM</th>
                     </tr>
                   </thead>
                   <tbody id="sesInvIdentitiesBody"></tbody>
@@ -5962,6 +5967,7 @@
     let sesInvDedicatedIps = [];
     let sesInvIpErrors = [];
     let sesInvFetchedKey = "";
+    let sesInvAccountRegion = "";
     function sesInvCredsKey() {
       const c = getSesCredsPayload();
       return [c.aws_key_id, c.aws_access_key, c.aws_region].join("|");
@@ -6056,7 +6062,7 @@
       box.classList.remove("hidden");
       const rows = getFilteredSesIdentities();
       if (!rows.length) {
-        tbody.innerHTML = `<tr><td colspan="7" class="py-4 px-3 text-center text-xs text-slate-400">No identities match this filter.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="11" class="py-4 px-3 text-center text-xs text-slate-400">No identities match this filter.</td></tr>`;
         syncSesInvSelectedCounts();
         return;
       }
@@ -6077,9 +6083,46 @@
             <td class="py-1.5 px-2">${vBadge}</td>
             <td class="py-1.5 px-2 text-[11px] ${r.sending_enabled ? "text-emerald-300" : "text-rose-300"}">${r.sending_enabled ? "Enabled" : "Disabled"}</td>
             <td class="py-1.5 px-2">${tHtml}</td>
+            <td class="py-1.5 px-2 font-mono text-[11px] text-emerald-300">${sesInvCsCell(r)}</td>
+            <td class="py-1.5 px-2 font-mono text-[11px] text-cyan-300">${escapeHtmlS3(r.ip_pool || "-")}</td>
+            <td class="py-1.5 px-2 font-mono text-[11px] text-slate-200">${(r.ips || []).length ? r.ips.map(escapeHtmlS3).join(", ") : `<span class="text-slate-500">${escapeHtmlS3(r.ip_mode || "Shared AWS IPs")}</span>`}</td>
+            <td class="py-1.5 px-2 text-[11px] ${r.dkim_status === "SUCCESS" ? "text-emerald-300" : "text-amber-300"}">${escapeHtmlS3(r.dkim_status || "-")}${r.detail_error ? `<div class="text-rose-300">${escapeHtmlS3(r.detail_error)}</div>` : ""}</td>
           </tr>`;
       }).join("");
       syncSesInvSelectedCounts();
+    };
+
+    function sesInvCsCell(r) {
+      if (r.config_set) return escapeHtmlS3(r.config_set);
+      const t = r.tenant_config_sets || [];
+      if (t.length) return `${t.map(escapeHtmlS3).join(", ")} <span class="text-slate-500">(via tenant)</span>`;
+      return `<span class="text-slate-500">None</span>`;
+    }
+
+    // Domain-wise CSV of everything fetched (all identities, not just the filtered view).
+    window.downloadSesInventoryCsv = function () {
+      if (!sesInvIdentities.length) { alert("Fetch the SES inventory first."); return; }
+      const head = ["Domain / Identity", "Type", "Verification", "Sending", "DKIM Status", "MAIL FROM Domain", "MAIL FROM Status",
+        "Tenant(s)", "Config Set (identity default)", "Tenant Config Set(s)", "Config Set Source", "IP Pool", "Sending IPs", "IP Mode", "Region", "Lookup Error"];
+      const q = v => {
+        let s = String(v ?? "");
+        if (/^[=+\-@]/.test(s)) s = "'" + s;
+        return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const region = sesInvAccountRegion || "";
+      const lines = [head.map(q).join(",")].concat(sesInvIdentities.map(r => [
+        r.identity, r.type, r.verification_status, r.sending_enabled ? "Enabled" : "Disabled", r.dkim_status,
+        r.mail_from_domain, r.mail_from_status, (r.tenants || []).join("; "), r.config_set,
+        (r.tenant_config_sets || []).join("; "), r.config_set_source, r.ip_pool, (r.ips || []).join("; "),
+        r.ip_mode, region, r.detail_error
+      ].map(q).join(",")));
+      const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `ses-domains-${region || "region"}-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
     };
 
     function renderSesInvTenantsTable() {
@@ -6217,6 +6260,7 @@
         sesInvSelectedTenants.clear();
 
         const acc = data.account || {};
+        sesInvAccountRegion = acc.region || "";
         const bar = document.getElementById("sesInvAccountBar");
         if (bar) {
           bar.classList.remove("hidden");

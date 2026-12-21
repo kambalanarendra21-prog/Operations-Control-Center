@@ -3659,7 +3659,10 @@ async def ses_fetch_inventory(request: Request):
             return JSONResponse({"ok": False, "error": "Missing AWS SES credentials."}, status_code=400)
 
         def _fetch_sync() -> dict:
-            ses = boto3.client("sesv2", region_name=region, aws_access_key_id=ak, aws_secret_access_key=sk)
+            from botocore.config import Config as _BotoConfig
+            ses = boto3.client("sesv2", region_name=region, aws_access_key_id=ak, aws_secret_access_key=sk,
+                               config=_BotoConfig(retries={"max_attempts": 8, "mode": "adaptive"},
+                                                  max_pool_connections=16))
             acc = ses.get_account() or {}
             quota = acc.get("SendQuota") or {}
             account_info = {
@@ -3695,6 +3698,7 @@ async def ses_fetch_inventory(request: Request):
             # 2. Fetch tenants and their assigned identities/resources
             tenants: list[dict] = []
             id_to_tenants: dict[str, list[str]] = {}
+            tenant_to_cs: dict[str, list[str]] = {}
             if hasattr(ses, "list_tenants"):
                 try:
                     t_tok = None
@@ -3721,6 +3725,8 @@ async def ses_fetch_inventory(request: Request):
                                                 res_list.append(rname)
                                                 if ":identity/" in rarn.lower():
                                                     id_to_tenants.setdefault(rname.lower(), []).append(tname)
+                                                elif ":configuration-set/" in rarn.lower():
+                                                    tenant_to_cs.setdefault(tname, []).append(rname)
                                         r_tok = rr.get("NextToken")
                                         if not r_tok:
                                             break
@@ -3856,6 +3862,44 @@ async def ses_fetch_inventory(request: Request):
                 c["ip_mode"] = ("Shared AWS IPs" if not sp
                                 else "Managed dedicated IPs (AWS-managed)" if pool_mode.get(sp) == "MANAGED"
                                 else "Dedicated IPs")
+
+            # 6. Domain-wise view: each identity's default config set, DKIM / MAIL FROM, and the
+            #    IP pool + IPs it sends from (via its own config set, else its tenant's config set).
+            cs_by_name = {c["name"]: c for c in cs_details}
+
+            def _id_detail(row: dict) -> None:
+                try:
+                    gi = ses.get_email_identity(EmailIdentity=row["identity"]) or {}
+                    row["config_set"] = str(gi.get("ConfigurationSetName") or "")
+                    row["dkim_status"] = str((gi.get("DkimAttributes") or {}).get("Status") or "-")
+                    mf = gi.get("MailFromAttributes") or {}
+                    row["mail_from_domain"] = str(mf.get("MailFromDomain") or "")
+                    row["mail_from_status"] = str(mf.get("MailFromDomainStatus") or "")
+                except Exception as exc:
+                    row["detail_error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+
+            with _TPE(max_workers=8) as id_ex:
+                list(id_ex.map(_id_detail, identities))
+
+            for row in identities:
+                row.setdefault("config_set", "")
+                row.setdefault("dkim_status", "-")
+                row.setdefault("mail_from_domain", "")
+                row.setdefault("mail_from_status", "")
+                row.setdefault("detail_error", "")
+                t_cs = sorted({cs for t in row["tenants"] for cs in tenant_to_cs.get(t, [])})
+                row["tenant_config_sets"] = t_cs
+                eff = row["config_set"] or (t_cs[0] if len(t_cs) == 1 else "")
+                row["config_set_source"] = ("identity default" if row["config_set"]
+                                            else "tenant" if eff else ("tenant (several)" if t_cs else ""))
+                csd = cs_by_name.get(eff) if eff else None
+                row["ip_pool"] = (csd or {}).get("sending_pool", "")
+                row["ips"] = list((csd or {}).get("ips", []))
+                if len(t_cs) > 1 and not row["config_set"]:
+                    pools = sorted({cs_by_name.get(c, {}).get("sending_pool", "") or "(shared)" for c in t_cs})
+                    row["ip_mode"] = "Depends on config set used: " + ", ".join(pools)
+                else:
+                    row["ip_mode"] = (csd or {}).get("ip_mode", "Shared AWS IPs")
 
             identities.sort(key=lambda x: (x["type"], x["identity"]))
             tenants.sort(key=lambda x: x["tenant_name"])
