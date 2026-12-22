@@ -17480,6 +17480,8 @@ async def gws_delete_users(request: Request):
 # TAB 19: BULK DOMAIN BLOCKLIST (DNSBL / URIBL) CHECKER + DOMAIN AGE (RDAP/WHOIS)
 # =============================================================================
 import socket as _bl_socket
+import random
+import struct
 
 # Domain-based (URI) blocklists: queried as <domain>.<zone>
 BL_DOMAIN_LISTS = [
@@ -17638,7 +17640,7 @@ _RDAP_PER_HOST = 10
 _RDAP_HOST_SEMS: dict = {}
 
 
-def _bl_dns_a(name: str) -> tuple[str, list[str]]:
+def _bl_dns_a_system(name: str) -> tuple[str, list[str]]:
     """Resolve A records with the system resolver. Returns (state, ips); state is found|nxdomain|error."""
     try:
         _, _, ips = _bl_socket.gethostbyname_ex(name)
@@ -17649,6 +17651,106 @@ def _bl_dns_a(name: str) -> tuple[str, list[str]]:
         return "error", [str(exc)[:80]]
     except Exception as exc:
         return "error", [str(exc)[:80]]
+
+
+def _dns_udp_a(name: str, server_ip: str, timeout: float = 3.0) -> tuple[str, list[str]]:
+    """Minimal non-recursive DNS A query straight to one (authoritative) server over UDP."""
+    qid = random.randint(0, 65535)
+    hdr = struct.pack(">HHHHHH", qid, 0x0000, 1, 0, 0, 0)
+    qname = b"".join(bytes([len(p)]) + p.encode("ascii") for p in name.rstrip(".").split(".") if p) + b"\x00"
+    sock = _bl_socket.socket(_bl_socket.AF_INET, _bl_socket.SOCK_DGRAM)
+    sock.settimeout(timeout)
+    try:
+        sock.sendto(hdr + qname + struct.pack(">HH", 1, 1), (server_ip, 53))
+        data, _ = sock.recvfrom(4096)
+    finally:
+        sock.close()
+    rid, flags, qd, an, _ns, _ar = struct.unpack(">HHHHHH", data[:12])
+    if rid != qid:
+        return "error", ["DNS id mismatch"]
+    rcode = flags & 0xF
+    if rcode == 3:
+        return "nxdomain", []
+    if rcode != 0:
+        return "error", [f"DNS rcode {rcode}"]
+
+    def _skip(off: int) -> int:
+        while True:
+            ln = data[off]
+            if ln == 0:
+                return off + 1
+            if ln & 0xC0 == 0xC0:
+                return off + 2
+            off += 1 + ln
+
+    off = 12
+    for _ in range(qd):
+        off = _skip(off) + 4
+    ips = []
+    for _ in range(an):
+        off = _skip(off)
+        rtype, _rclass, _ttl, rdlen = struct.unpack(">HHIH", data[off:off + 10])
+        off += 10
+        if rtype == 1 and rdlen == 4:
+            ips.append(".".join(str(b) for b in data[off:off + 4]))
+        off += rdlen
+    return ("found" if ips else "nxdomain"), ips
+
+
+# Spamhaus (ZEN, DBL and CBL, which Spamhaus now runs) refuses lookups that arrive through shared / cloud
+# DNS resolvers (answer 127.255.255.254). Spamhaus asks users to run their own resolver instead; asking
+# Spamhaus' authoritative nameservers directly from this server is exactly that, so the lists get checked.
+_SPAMHAUS_DIRECT_ZONES = ("zen.spamhaus.org", "dbl.spamhaus.org", "cbl.abuseat.org")
+_SPAMHAUS_NS_HOSTS = ("a.gns.spamhaus.org", "b.gns.spamhaus.org", "c.gns.spamhaus.org",
+                      "d.gns.spamhaus.org", "e.gns.spamhaus.org")
+_SPAMHAUS_NS_CACHE: dict = {"at": 0.0, "ips": []}
+_SPAMHAUS_NS_LOCK = threading.Lock()
+
+
+def _spamhaus_ns_ips() -> list[str]:
+    with _SPAMHAUS_NS_LOCK:
+        if _SPAMHAUS_NS_CACHE["ips"] and time.time() - _SPAMHAUS_NS_CACHE["at"] < 3600:
+            return list(_SPAMHAUS_NS_CACHE["ips"])
+        ips = []
+        for h in _SPAMHAUS_NS_HOSTS:
+            try:
+                ips.append(_bl_socket.gethostbyname(h))
+            except Exception:
+                pass
+        if ips:
+            _SPAMHAUS_NS_CACHE.update(at=time.time(), ips=ips)
+        return ips
+
+
+def _spamhaus_direct_a(name: str) -> Optional[tuple[str, list[str]]]:
+    """Ask Spamhaus nameservers directly; None if none of them gave a usable answer."""
+    servers = _spamhaus_ns_ips()
+    random.shuffle(servers)
+    last = None
+    for srv in servers[:3]:
+        try:
+            state, ips = _dns_udp_a(name, srv)
+        except Exception:
+            continue
+        if state == "found" and ips and all(a.startswith("127.255.255.") for a in ips):
+            last = (state, ips)  # refused here too: try another server, then give up
+            continue
+        if state in ("found", "nxdomain"):
+            return state, ips
+    return last
+
+
+def _bl_dns_a(name: str) -> tuple[str, list[str]]:
+    """Resolve a DNSBL A lookup. Returns (state, ips); state is found|nxdomain|error."""
+    state, ips = _bl_dns_a_system(name)
+    low = name.lower().rstrip(".")
+    if any(low.endswith("." + z) for z in _SPAMHAUS_DIRECT_ZONES):
+        refused = state == "found" and ips and all(a.startswith("127.255.255.") for a in ips)
+        if refused or state == "error":
+            direct = _spamhaus_direct_a(low)
+            if direct is not None:
+                return direct
+    return state, ips
 
 
 # Optional free Spamhaus DQS key (https://www.spamhaus.com/free-trial/sign-up-for-a-free-data-query-service-account/).
