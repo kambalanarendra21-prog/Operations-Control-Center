@@ -1781,6 +1781,30 @@ async def bulk_zone_settings(
     cache = {}
     log_activity(user, "bulk_ssl_cache_run", "domains", str(len(domains)), f"ssl={ssl_mode}, purge={purge_cache}")
 
+    def _cf_call(method: str, url: str, payload: dict) -> tuple[bool, str]:
+        """Run one Cloudflare call; on failure return Cloudflare's own reason (code + message) plus a fix hint."""
+        try:
+            resp = session.request(method, url, json=payload, timeout=TIMEOUT)
+        except Exception as exc:
+            return False, f"network error: {str(exc)[:80]}"
+        try:
+            body = resp.json()
+        except Exception:
+            body = {}
+        if body.get("success"):
+            return True, ""
+        errs = body.get("errors") or []
+        codes = {int(e.get("code") or 0) for e in errs if isinstance(e, dict)}
+        msg = "; ".join(f"{e.get('message', '')} ({e.get('code')})" for e in errs if isinstance(e, dict))[:160]
+        if not msg:
+            msg = f"HTTP {resp.status_code}"
+        if resp.status_code == 403 or codes & {9109, 10000, 10001, 9106}:
+            hint = "token lacks Zone Settings: Edit" if "purge_cache" not in url else "token lacks Cache Purge: Purge"
+            msg = f"{msg} → {hint}"
+        elif resp.status_code == 429 or 10429 in codes or 971 in codes:
+            msg = f"{msg} → Cloudflare rate limit, retry in a few minutes"
+        return False, msg
+
     def work(idx: int, total: int, dom: str) -> dict:
         root, _ = extract_root_and_sub(dom)
         try:
@@ -1788,23 +1812,33 @@ async def bulk_zone_settings(
             if not zone_id:
                 return {"index": idx, "total": total, "domain": dom, "account": "-", "target": "SSL/Cache", "result": "CF Zone Not Found", "extra": "-", "ok": False}
 
-            updates = []
-            ok_all = True
+            base = f"https://api.cloudflare.com/client/v4/zones/{zone_id}"
+            steps = []
             if ssl_mode:
-                r = session.patch(f"https://api.cloudflare.com/client/v4/zones/{zone_id}/settings/ssl", json={"value": ssl_mode}, timeout=TIMEOUT).json()
-                updates.append(f"SSL={ssl_mode}" if r.get("success") else "SSL Err")
-                ok_all = ok_all and r.get("success", False)
+                steps.append(("SSL", ssl_mode, "PATCH", f"{base}/settings/ssl", {"value": ssl_mode}))
             if always_https:
-                r = session.patch(f"https://api.cloudflare.com/client/v4/zones/{zone_id}/settings/always_use_https", json={"value": always_https}, timeout=TIMEOUT).json()
-                updates.append(f"HTTPS={always_https}" if r.get("success") else "HTTPS Err")
+                steps.append(("HTTPS", always_https, "PATCH", f"{base}/settings/always_use_https", {"value": always_https}))
             if auto_https_rewrites:
-                r = session.patch(f"https://api.cloudflare.com/client/v4/zones/{zone_id}/settings/automatic_https_rewrites", json={"value": auto_https_rewrites}, timeout=TIMEOUT).json()
-                updates.append(f"Rewrites={auto_https_rewrites}" if r.get("success") else "Rewrites Err")
+                steps.append(("Rewrites", auto_https_rewrites, "PATCH", f"{base}/settings/automatic_https_rewrites", {"value": auto_https_rewrites}))
             if purge_cache == "true":
-                r = session.post(f"https://api.cloudflare.com/client/v4/zones/{zone_id}/purge_cache", json={"purge_everything": True}, timeout=TIMEOUT).json()
-                updates.append("Cache Purged" if r.get("success") else "Purge Err")
+                steps.append(("Purge", "", "POST", f"{base}/purge_cache", {"purge_everything": True}))
 
-            return {"index": idx, "total": total, "domain": dom, "account": acc, "target": "Zone SSL/Cache", "result": ", ".join(updates) or "No Changes Selected", "extra": "-", "ok": ok_all}
+            updates, reasons = [], []
+            ok_all = True
+            for label, val, method, url, payload in steps:
+                ok, why = _cf_call(method, url, payload)
+                if ok:
+                    updates.append("Cache Purged" if label == "Purge" else f"{label}={val}")
+                else:
+                    updates.append(f"{label} Err")
+                    if why not in reasons:
+                        reasons.append(why)
+                    if label == "SSL":
+                        ok_all = False
+            result = ", ".join(updates) or "No Changes Selected"
+            if reasons:
+                result += " • " + " | ".join(reasons)
+            return {"index": idx, "total": total, "domain": dom, "account": acc, "target": "Zone SSL/Cache", "result": result, "extra": "-", "ok": ok_all}
         except Exception as exc:
             return {"index": idx, "total": total, "domain": dom, "account": "-", "target": "SSL/Cache", "result": str(exc) or type(exc).__name__, "extra": "-", "ok": False}
 
