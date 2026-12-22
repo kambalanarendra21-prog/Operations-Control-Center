@@ -17700,31 +17700,46 @@ def _dns_udp_a(name: str, server_ip: str, timeout: float = 3.0) -> tuple[str, li
 # Spamhaus (ZEN, DBL and CBL, which Spamhaus now runs) refuses lookups that arrive through shared / cloud
 # DNS resolvers (answer 127.255.255.254). Spamhaus asks users to run their own resolver instead; asking
 # Spamhaus' authoritative nameservers directly from this server is exactly that, so the lists get checked.
-_SPAMHAUS_DIRECT_ZONES = ("zen.spamhaus.org", "dbl.spamhaus.org", "cbl.abuseat.org")
-_SPAMHAUS_NS_HOSTS = ("a.gns.spamhaus.org", "b.gns.spamhaus.org", "c.gns.spamhaus.org",
-                      "d.gns.spamhaus.org", "e.gns.spamhaus.org")
-_SPAMHAUS_NS_CACHE: dict = {"at": 0.0, "ips": []}
-_SPAMHAUS_NS_LOCK = threading.Lock()
+# URIBL does the same (answer 127.0.0.1), so it gets the same treatment with its own nameservers.
+_SPAMHAUS_NS = ("a.gns.spamhaus.org", "b.gns.spamhaus.org", "c.gns.spamhaus.org",
+                "d.gns.spamhaus.org", "e.gns.spamhaus.org")
+_URIBL_NS = ("aa.uribl.com", "bb.uribl.com", "cc.uribl.com", "dd.uribl.com",
+             "ee.uribl.com", "ff.uribl.com", "gg.uribl.com", "hh.uribl.com")
+# zone -> (nameserver group, answers that mean "refused")
+_DIRECT_DNSBL_ZONES = {
+    "zen.spamhaus.org": ("spamhaus", ()),
+    "dbl.spamhaus.org": ("spamhaus", ()),
+    "cbl.abuseat.org": ("spamhaus", ()),
+    "multi.uribl.com": ("uribl", ("127.0.0.1",)),
+}
+_DIRECT_NS_HOSTS = {"spamhaus": _SPAMHAUS_NS, "uribl": _URIBL_NS}
+_DIRECT_NS_CACHE: dict = {}
+_DIRECT_NS_LOCK = threading.Lock()
 
 
-def _spamhaus_ns_ips() -> list[str]:
-    with _SPAMHAUS_NS_LOCK:
-        if _SPAMHAUS_NS_CACHE["ips"] and time.time() - _SPAMHAUS_NS_CACHE["at"] < 3600:
-            return list(_SPAMHAUS_NS_CACHE["ips"])
+def _direct_ns_ips(group: str) -> list[str]:
+    with _DIRECT_NS_LOCK:
+        hit = _DIRECT_NS_CACHE.get(group)
+        if hit and hit[1] and time.time() - hit[0] < 3600:
+            return list(hit[1])
         ips = []
-        for h in _SPAMHAUS_NS_HOSTS:
+        for h in _DIRECT_NS_HOSTS.get(group, ()):
             try:
                 ips.append(_bl_socket.gethostbyname(h))
             except Exception:
                 pass
         if ips:
-            _SPAMHAUS_NS_CACHE.update(at=time.time(), ips=ips)
+            _DIRECT_NS_CACHE[group] = (time.time(), ips)
         return ips
 
 
-def _spamhaus_direct_a(name: str) -> Optional[tuple[str, list[str]]]:
-    """Ask Spamhaus nameservers directly; None if none of them gave a usable answer."""
-    servers = _spamhaus_ns_ips()
+def _dnsbl_refused(ips: list[str], extra_refused: tuple) -> bool:
+    return bool(ips) and all(a.startswith("127.255.255.") or a in extra_refused for a in ips)
+
+
+def _dnsbl_direct_a(name: str, group: str, extra_refused: tuple) -> Optional[tuple[str, list[str]]]:
+    """Ask the list's own nameservers directly; None if none of them gave a usable answer."""
+    servers = _direct_ns_ips(group)
     random.shuffle(servers)
     last = None
     for srv in servers[:3]:
@@ -17732,7 +17747,7 @@ def _spamhaus_direct_a(name: str) -> Optional[tuple[str, list[str]]]:
             state, ips = _dns_udp_a(name, srv)
         except Exception:
             continue
-        if state == "found" and ips and all(a.startswith("127.255.255.") for a in ips):
+        if state == "found" and _dnsbl_refused(ips, extra_refused):
             last = (state, ips)  # refused here too: try another server, then give up
             continue
         if state in ("found", "nxdomain"):
@@ -17744,12 +17759,13 @@ def _bl_dns_a(name: str) -> tuple[str, list[str]]:
     """Resolve a DNSBL A lookup. Returns (state, ips); state is found|nxdomain|error."""
     state, ips = _bl_dns_a_system(name)
     low = name.lower().rstrip(".")
-    if any(low.endswith("." + z) for z in _SPAMHAUS_DIRECT_ZONES):
-        refused = state == "found" and ips and all(a.startswith("127.255.255.") for a in ips)
-        if refused or state == "error":
-            direct = _spamhaus_direct_a(low)
-            if direct is not None:
-                return direct
+    for zone, (group, extra_refused) in _DIRECT_DNSBL_ZONES.items():
+        if low.endswith("." + zone):
+            if state == "error" or (state == "found" and _dnsbl_refused(ips, extra_refused)):
+                direct = _dnsbl_direct_a(low, group, extra_refused)
+                if direct is not None:
+                    return direct
+            break
     return state, ips
 
 
