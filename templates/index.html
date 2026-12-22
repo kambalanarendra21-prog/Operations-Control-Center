@@ -5083,10 +5083,22 @@
       const labelInp = bar.querySelector(".cf-label-inp");
       const tokenInp = bar.querySelector(".cf-token-inp");
       const rawLabel = (labelInp?.value || "").trim();
-      const token = (tokenInp?.value || "").trim();
+      let token = (tokenInp?.value || "").trim();
       if (!token) { alert("Please paste a Cloudflare API Token or email:GlobalAPIKey."); return; }
+      // A Global API Key (cfk_... or 37 hex chars) only works together with the Cloudflare login email.
+      const bareKey = token;
+      if (/^(cfk_[A-Za-z0-9_\-]+|[0-9a-f]{37})$/i.test(token)) {
+        const email = (window.prompt(
+          "This looks like a Cloudflare Global API Key.\n\nA Global API Key only works together with the email you log in to Cloudflare with.\nEnter that Cloudflare login email:", ""
+        ) || "").trim();
+        if (!email) return;
+        if (!/^[^\s@:]+@[^\s@:]+\.[^\s@:]+$/.test(email)) { alert("That does not look like an email address. Nothing was saved."); return; }
+        token = `${email}:${bareKey}`;
+        if (tokenInp) tokenInp.value = token;
+      }
       const accounts = getSavedCfAccounts();
-      const existIdx = accounts.findIndex(a => (a.token || "").trim() === token);
+      let existIdx = accounts.findIndex(a => (a.token || "").trim() === token);
+      if (existIdx < 0 && bareKey !== token) existIdx = accounts.findIndex(a => (a.token || "").trim() === bareKey);
       let targetIdx = existIdx;
       const finalLabel = rawLabel || (existIdx >= 0 ? accounts[existIdx].label : `CF Account ${accounts.length + 1}`);
       if (existIdx >= 0) {

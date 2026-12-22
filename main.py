@@ -632,17 +632,55 @@ def extract_root_and_sub(hostname: str) -> Tuple[str, str]:
     return root, sub
 
 
+_CF_GLOBAL_KEY_RE = re.compile(r"^(cfk_[A-Za-z0-9_\-]+|[0-9a-f]{37})$")
+
+
+def _looks_like_cf_global_key(value: str) -> bool:
+    return bool(_CF_GLOBAL_KEY_RE.match((value or "").strip()))
+
+
+def _cf_login_hint(session: requests.Session, msg: str) -> str:
+    """Turn a failed Cloudflare call into a readable login error with the likely fix."""
+    auth = str(session.headers.get("Authorization") or "")
+    bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    if bearer and _looks_like_cf_global_key(bearer):
+        return ("Cloudflare login failed: this is a Global API Key, which only works with your Cloudflare login email. "
+                "Save it as email:GlobalAPIKey (e.g. you@example.com:cfk_...)")
+    if session.headers.get("X-Auth-Key"):
+        return f"Cloudflare login failed ({msg}): check the login email and Global API Key"
+    return f"Cloudflare login failed ({msg}): check the API token and its permissions"
+
+
+def _zone_missing_msg(*caches: dict) -> str:
+    """'CF Zone Not Found', or the Cloudflare login error if every lookup was refused."""
+    for c in caches:
+        if isinstance(c, dict) and c.get("__auth_error__"):
+            return c["__auth_error__"]
+    return "CF Zone Not Found"
+
+
 def get_zone_cached(session: requests.Session, domain: str, cache: dict) -> Tuple[Optional[str], str]:
     clean = domain.strip().rstrip(".").lower()
     if clean in cache:
         return cache[clean]
 
     try:
-        r = session.get(
+        resp = session.get(
             "https://api.cloudflare.com/client/v4/zones",
             params={"name": clean, "per_page": 50},
             timeout=TIMEOUT,
-        ).json()
+        )
+        r = resp.json()
+        if not r.get("success"):
+            # A login problem (bad token / key) fails every lookup: remember it so callers can show the
+            # real reason instead of "CF Zone Not Found".
+            errs = [e for e in (r.get("errors") or []) if isinstance(e, dict)]
+            codes = {int(e.get("code") or 0) for e in errs if str(e.get("code") or "").isdigit()}
+            auth_codes = {1000, 6003, 6100, 6101, 6102, 6103, 6111, 9103, 9106, 9109, 10000, 10001}
+            if resp.status_code in (400, 401, 403) and (codes & auth_codes or resp.status_code in (401, 403)):
+                msg = "; ".join(f"{e.get('message', '')} ({e.get('code')})" for e in errs)[:160] or f"HTTP {resp.status_code}"
+                cache["__auth_error__"] = _cf_login_hint(session, msg)
+            return None, "-"
         if r.get("success") and r.get("result"):
             zones = r["result"]
             active_zones = [z for z in zones if z.get("status") == "active"]
@@ -1372,7 +1410,7 @@ async def bulk_dns(
         try:
             dom_session, zone_id, acc = _find_zone_for_root(root)
             if not zone_id or dom_session is None:
-                return {"index": idx, "total": total, "domain": dom, "account": "-", "target": f"{rtype_up} ({name})", "result": "CF Zone Not Found", "extra": "-", "ok": False}
+                return {"index": idx, "total": total, "domain": dom, "account": "-", "target": f"{rtype_up} ({name})", "result": _zone_missing_msg(*[c for _, c in sessions_and_caches]), "extra": "-", "ok": False}
 
             if action in ("delete_specified", "delete_csv"):
                 rules_for_dom = (
@@ -1575,7 +1613,7 @@ def scan_dns_records(
                         sess, zone_id, acc = s, zid, acc_name
                         break
             if not zone_id or sess is None:
-                return {"domain": dom, "root": root, "account": "-", "ok": False, "error": "CF Zone Not Found", "records": []}
+                return {"domain": dom, "root": root, "account": "-", "ok": False, "error": _zone_missing_msg(*[c for _, c in sessions]), "records": []}
             records = []
             page = 1
             while page <= 50:
@@ -1696,7 +1734,7 @@ async def bulk_csv(
         try:
             dom_session, zone_id, acc = _find_csv_zone(root)
             if not zone_id or dom_session is None:
-                return {"index": idx, "total": total, "domain": dom, "account": "-", "target": "CSV Row", "result": "CF Zone Not Found", "extra": "-", "ok": False}
+                return {"index": idx, "total": total, "domain": dom, "account": "-", "target": "CSV Row", "result": _zone_missing_msg(*[c for _, c in sessions_and_caches]), "extra": "-", "ok": False}
 
             act = (row.get("action") or "replace").strip().lower()
             rt = (row.get("type") or "A").strip().upper()
@@ -1810,7 +1848,7 @@ async def bulk_zone_settings(
         try:
             zone_id, acc = get_zone_cached(session, root, cache)
             if not zone_id:
-                return {"index": idx, "total": total, "domain": dom, "account": "-", "target": "SSL/Cache", "result": "CF Zone Not Found", "extra": "-", "ok": False}
+                return {"index": idx, "total": total, "domain": dom, "account": "-", "target": "SSL/Cache", "result": _zone_missing_msg(cache), "extra": "-", "ok": False}
 
             base = f"https://api.cloudflare.com/client/v4/zones/{zone_id}"
             steps = []
@@ -1879,7 +1917,7 @@ async def bulk_redirect(
         try:
             zone_id, acc = get_zone_cached(session, root, cache)
             if not zone_id:
-                return {"index": idx, "total": total, "domain": root, "account": "-", "target": "Redirect", "result": "CF Zone Not Found", "extra": "-", "ok": False}
+                return {"index": idx, "total": total, "domain": root, "account": "-", "target": "Redirect", "result": _zone_missing_msg(cache), "extra": "-", "ok": False}
 
             if ensure_proxied_root == "true":
                 manage_dns_record(session, zone_id, root, "add_if_missing", "A", "@", "192.0.2.1", proxied=True)
@@ -2001,7 +2039,7 @@ async def bulk_audit(
         try:
             zone_id, acc = get_zone_cached(session, root, cache)
             if not zone_id:
-                return {"index": idx, "total": total, "domain": root, "account": "-", "target": "DNS Audit", "result": "CF Zone Not Found", "extra": "-", "ok": False}
+                return {"index": idx, "total": total, "domain": root, "account": "-", "target": "DNS Audit", "result": _zone_missing_msg(cache), "extra": "-", "ok": False}
 
             params = {"per_page": 200}
             if filter_type:
@@ -3083,7 +3121,7 @@ async def bulk_postmaster(
         try:
             zone_id, acc = get_zone_cached(session, root, cache)
             if not zone_id:
-                return {"index": idx, "total": total, "domain": dom, "account": "-", "target": f"TXT ({sub})", "result": "CF Zone Not Found", "extra": "-", "ok": False}
+                return {"index": idx, "total": total, "domain": dom, "account": "-", "target": f"TXT ({sub})", "result": _zone_missing_msg(cache), "extra": "-", "ok": False}
 
             if pm_mode == "manual_txt":
                 if not manual_txt_token.strip():
@@ -3398,7 +3436,7 @@ async def bulk_yahoo_senderhub(
         try:
             zone_id, account = get_zone_cached(cf_session, root_domain, cache)
             if not zone_id:
-                return {"index": idx, "total": total, "domain": root_domain, "account": "-", "target": "TXT (@)", "result": "CF Zone Not Found", "extra": "-", "ok": False}
+                return {"index": idx, "total": total, "domain": root_domain, "account": "-", "target": "TXT (@)", "result": _zone_missing_msg(cache), "extra": "-", "ok": False}
 
             txt_value = (provided_token or "").strip() or yahoo_map.get(root_domain, {}).get("token", "").strip()
             if txt_value and not txt_value.startswith("yahoo-verification-key="):
@@ -4010,7 +4048,7 @@ async def ses_delete_selected(request: Request):
                     if zid:
                         cf_note = cleanup_ses_dns_records(cf_session, zid, root_dom, host, mail_from_sub)
                     else:
-                        cf_note = "CF Zone Not Found"
+                        cf_note = _zone_missing_msg(cache)
                 results.append({
                     "kind": "identity",
                     "name": host,
@@ -4144,7 +4182,7 @@ async def bulk_ses_verify(
                         acc_label = cf_acc
                         cf_note = cleanup_ses_dns_records(cf_session, zone_id, root_domain, host, mail_from_sub, cf_cleanup_types)
                     else:
-                        cf_note = "CF Zone Not Found"
+                        cf_note = _zone_missing_msg(cache)
 
                 return {
                     "index": idx, "total": total, "domain": host, "account": acc_label,
@@ -4171,7 +4209,7 @@ async def bulk_ses_verify(
 
             zone_id, account = get_zone_cached(cf_session, root_domain, cache)
             if not zone_id:
-                return {"index": idx, "total": total, "domain": host, "account": "-", "target": f"SES ({region})", "result": "CF Zone Not Found", "extra": "-", "ok": False}
+                return {"index": idx, "total": total, "domain": host, "account": "-", "target": f"SES ({region})", "result": _zone_missing_msg(cache), "extra": "-", "ok": False}
 
             create_kwargs = {"EmailIdentity": host}
             if config_set_name.strip():
