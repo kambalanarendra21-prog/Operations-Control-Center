@@ -1111,8 +1111,8 @@
       <form id="form-ssl" onsubmit="event.preventDefault(); submitTabForm('ssl', '/api/bulk-zone-settings');" class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-5">
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
           <div class="min-w-0">
-            <h3 class="text-base font-bold text-emerald-400">🔒 3. Bulk SSL/TLS Mode &amp; Edge Cache Purge</h3>
-            <p class="text-xs text-slate-400 mt-0.5">Configure SSL encryption modes, enforce Always Use HTTPS, and purge Cloudflare cache across unlimited zones.</p>
+            <h3 class="text-base font-bold text-emerald-400">🔒 3. Bulk SSL/TLS Mode &amp; HTTPS Settings</h3>
+            <p class="text-xs text-slate-400 mt-0.5">Configure SSL encryption modes, Always Use HTTPS and Automatic HTTPS Rewrites across unlimited zones.</p>
           </div>
           <span class="font-mono text-[11px] px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 shrink-0">Unlimited Domains / Run</span>
         </div>
@@ -1143,10 +1143,6 @@
           </div>
         </div>
 
-        <label class="flex items-center gap-2 text-xs font-semibold text-emerald-300 cursor-pointer">
-          <input type="checkbox" name="purge_cache" value="true" class="rounded" /> Purge Everything (Clear Cloudflare Edge Cache for all listed domains)
-        </label>
-
         <div class="space-y-2 min-w-0">
           <div class="flex items-center justify-between gap-2">
             <label for="sslDomainsInput" class="text-xs font-bold uppercase tracking-wider text-slate-300 truncate">Target Root Domains (One per line — Unlimited)</label>
@@ -1156,7 +1152,7 @@
         </div>
 
         <button type="submit" class="keep-white w-full py-3 rounded-xl font-extrabold text-sm text-white shadow-lg transition hover:opacity-95" style="background: linear-gradient(90deg, #10b981, #14b8a6);">
-          🔒 Apply SSL &amp; Cache Settings
+          🔒 Apply SSL Settings
         </button>
       </form>
 
@@ -2934,12 +2930,11 @@
             <!-- Tab 3 -->
             <div class="guide-search-card rounded-xl p-4 flex flex-col gap-2.5 shadow-sm h-full" data-guide-search="3 ssl cache flexible full strict always https purge" style="background: #ffffff; border: 1px solid #cbd5e1;">
               <div class="flex items-center justify-between gap-2 pb-1.5" style="border-bottom: 1px solid #e2e8f0;"><strong class="text-sm" style="color: #0284c7;">3. SSL &amp; Cache</strong><button type="button" onclick="switchTab('ssl')" class="px-2.5 py-1 rounded-md text-[10px] font-bold shrink-0" style="background: #e0f2fe; color: #075985;">Open Tab →</button></div>
-              <div class="text-[10px] font-mono font-bold px-2 py-1 rounded" style="background: #f0f9ff; color: #0369a1;">🔑 Key: Cloudflare API Token (Zone Settings + Cache Purge)</div>
+              <div class="text-[10px] font-mono font-bold px-2 py-1 rounded" style="background: #f0f9ff; color: #0369a1;">🔑 Key: Cloudflare API Token (Zone Settings: Edit)</div>
               <ol class="list-decimal list-inside space-y-1 text-[11px] flex-1 leading-relaxed" style="color: #334155;">
                 <li>Select your Cloudflare account on the right and paste domains one per line.</li>
                 <li>Pick SSL/TLS Mode (Flexible, Full, Full Strict) and HTTPS/Security toggles.</li>
-                <li>Optionally check Purge Everything Edge Cache to flush global cache.</li>
-                <li>Click Apply SSL &amp; Cache Settings to execute across all zones.</li>
+                <li>Click Apply SSL Settings to execute across all zones.</li>
               </ol>
             </div>
 
@@ -13737,18 +13732,17 @@
         tips: "Use only the actions `replace`, `add_if_missing`, `merge_spf` and `delete`, and always Dry-Run first. **To delete just the SPF use type TXT with content `v=spf1*`**; a blank-content delete removes every record of that type and host."
       },
       ssl: {
-        label: "3. Bulk SSL/TLS Mode & Edge Cache Purge",
-        summary: "Set Cloudflare SSL mode (Off, Flexible, Full, Full Strict), Always Use HTTPS, Automatic Rewrites, and Purge Everything Edge Cache in bulk.",
+        label: "3. Bulk SSL/TLS Mode & HTTPS Settings",
+        summary: "Set Cloudflare SSL mode (Off, Flexible, Full, Full Strict), Always Use HTTPS and Automatic HTTPS Rewrites in bulk.",
         keys: ["cloudflare"],
         workflow: [
           "[Setup] Select One Cloudflare Account: In the [[Cloudflare card|ssl|.cf-cred-bar]] pick the saved account that owns these domains. This tab uses only one token per run.",
           "[Choose] Choose the SSL/TLS Mode: **SSL/TLS Encryption Mode** sets how Cloudflare connects to your server. It starts on **Flexible**: change it if your server has HTTPS.",
           "[Choose] Set Always Use HTTPS: **On (Force HTTPS Redirect)** sends every `http://` visitor to `https://`. **Off** leaves HTTP working.",
           "[Choose] Set Automatic HTTPS Rewrites: **On** fixes `http://` links inside your pages so browsers do not block them. Keep **On** in most cases.",
-          "[Choose] Decide on Cache Purge: Tick **Purge Everything** only when visitors must see new files right away. It empties the whole Cloudflare cache of each domain.",
           "[Input] Enter the Target Domains: Paste root domains, one per line, into [[Target Root Domains|ssl|#sslDomainsInput]] and click **🧹 Clean & Deduplicate**.",
-          "[Run] Apply and Watch Live Progress: Click **🔒 Apply SSL & Cache Settings** in the [[SSL form|ssl|#form-ssl]]. Each domain turns ✅ Done or ❌ Failed as it finishes.",
-          "[Read] Read the Results: Each row lists what was set, e.g. `SSL=full, HTTPS=on, Rewrites=on, Cache Purged`. Look for `Err` in the details.",
+          "[Run] Apply and Watch Live Progress: Click **🔒 Apply SSL Settings** in the [[SSL form|ssl|#form-ssl]]. Each domain turns ✅ Done or ❌ Failed as it finishes.",
+          "[Read] Read the Results: Each row lists what was set, e.g. `SSL=full, HTTPS=on, Rewrites=on`. Look for `Err` in the details.",
           "[After] Retry, Test and Export: Click **🔁 Retry Failed**, test the sites in **Tab 16**, and **⬇ Export Tab CSV** for your records."
         ],
         workflowDetails: [
@@ -13757,7 +13751,7 @@
             "Find the card **☁️ Cloudflare Account & API Token** (on the right side of the tab).",
             "Type a name in **Account Label** (e.g. 'Client A CF'), paste an **API Token** (or `email:GlobalAPIKey`) and click **Save Account**. Saved accounts are shared by every Cloudflare tab.",
             "Make tokens at https://dash.cloudflare.com/profile/api-tokens. Set **Zone Resources** to **All zones** (or include every zone you will work on).",
-            "The token needs **Zone → Zone → Read** and **Zone → Zone Settings → Edit**. For **Purge Everything** it also needs **Zone → Cache Purge → Purge**.",
+            "The token needs **Zone → Zone → Read** and **Zone → Zone Settings → Edit**.",
             "**Important:** this tab uses only **one** token: the token typed in the card if there is one, otherwise the first token of the account chosen in the dropdown. With **All Saved Cloudflare Accounts**, only the first saved account is used.",
             "So select the exact account that holds these domains. If domains are spread over several accounts, run the tab once per account.",
             "Domains not in that account show **CF Zone Not Found**."
@@ -13785,39 +13779,31 @@
             "**On** (default): Cloudflare changes `http://` links to images, scripts and styles into `https://` when possible, which avoids 'mixed content' warnings.",
             "**Off**: pages are sent exactly as your server makes them."
           ],
-          // STEP 5 — Decide on Cache Purge
-          [
-            "The checkbox **Purge Everything (Clear Cloudflare Edge Cache for all listed domains)** is off by default.",
-            "When ticked, every cached file of each listed domain is removed from Cloudflare. The next visitors load files from your server again, so the server gets more traffic for a short time.",
-            "Use it after you uploaded a new site version, changed SSL mode on a site that showed errors, or fixed broken images or styles.",
-            "Leave it off for routine SSL changes on many domains."
-          ],
-          // STEP 6 — Enter the Target Domains
+          // STEP 5 — Enter the Target Domains
           [
             "Paste one domain per line into **Target Root Domains (One per line — Unlimited)**, e.g. `example.com`.",
             "Click **🧹 Clean & Deduplicate** to remove blank lines, duplicates and `https://` parts.",
             "A subdomain such as `shop.example.com` changes the settings of the whole `example.com` zone, because SSL settings are per zone.",
             "There is no domain limit. 6 domains are processed at the same time."
           ],
-          // STEP 7 — Apply and Watch Live Progress
+          // STEP 6 — Apply and Watch Live Progress
           [
-            "Check the three dropdowns and the purge checkbox one more time. There is **no Dry-Run** on this tab: clicking the button changes Cloudflare right away.",
-            "Click **🔒 Apply SSL & Cache Settings** (or press **Ctrl + Enter**). The button changes to **⏳ Processing Batch...**.",
+            "Check the three dropdowns one more time. There is **no Dry-Run** on this tab: clicking the button changes Cloudflare right away.",
+            "Click **🔒 Apply SSL Settings** (or press **Ctrl + Enter**). The button changes to **⏳ Processing Batch...**.",
             "A live panel **⏳ Processing domains one by one…** lists every domain as **⏳ Waiting**. Each row turns **✅ Done** or **❌ Failed** with its message as soon as it finishes.",
             "The top line shows progress, e.g. **12 / 50 done • ✅ 11 • ❌ 1 • 95s • ~300s left**.",
             "When every domain is done, the panel is replaced by the results table. If the run stops early, the panel stays: rows still **⏳ Waiting** were not processed — run them again.",
             "Keep the browser tab open and the server running until the run ends."
           ],
-          // STEP 8 — Read the Results
+          // STEP 7 — Read the Results
           [
             "**Live Execution Results** shows **Total / Passed / Failed**; filter with **All / Passed / Failed**. **Account** is the Cloudflare account of the zone.",
-            "A full success looks like `Zone SSL/Cache • SSL=strict, HTTPS=on, Rewrites=on, Cache Purged`.",
-            "**PASSED / FAILED depends only on the SSL mode.** A row can be PASSED and still show `HTTPS Err`, `Rewrites Err` or `Purge Err`. Always read the details.",
-            "`SSL Err` = the SSL mode was refused (row FAILED). Usually the token lacks Zone Settings: Edit, or the plan does not allow that mode.",
-            "`Purge Err` = the token lacks **Cache Purge: Purge** permission.",
+            "A full success looks like `Zone SSL/Cache • SSL=strict, HTTPS=on, Rewrites=on`.",
+            "**PASSED / FAILED depends only on the SSL mode.** A row can be PASSED and still show `HTTPS Err` or `Rewrites Err`. Always read the details.",
+            "`SSL Err` = the SSL mode was refused (row FAILED). After the `•` the details show Cloudflare's own reason, e.g. `Unauthorized to access requested resource (9109) → token lacks Zone Settings: Edit`.",
             "`CF Zone Not Found` = the selected account does not hold this domain."
           ],
-          // STEP 9 — Retry, Test and Export
+          // STEP 8 — Retry, Test and Export
           [
             "Click **🔁 Retry Failed** to put only the failed domains back in the box and run again with the same settings. Rows that passed but show `Err` are not retried: copy those domains in by hand.",
             "Wait about **30 seconds**, then test the sites in **Tab 16** or with [SSL Shopper](https://www.sslshopper.com/ssl-checker.html).",
@@ -13828,7 +13814,6 @@
         commonErrors: [
           { err: "CF Zone Not Found", fix: "This tab uses only one Cloudflare account. Select the account that owns the domain in the Cloudflare card (not All Saved Accounts if your domains are in different accounts) and run again." },
           { err: "SSL Err", fix: "Add Zone Settings: Edit to the token. If it still fails, the zone's plan or status may not allow that mode; check the zone in the Cloudflare dashboard." },
-          { err: "Purge Err (row still PASSED)", fix: "Add Cache Purge: Purge to the token, then run again with only Purge Everything ticked for those domains." },
           { err: "HTTPS Err / Rewrites Err (row still PASSED)", fix: "The token cannot change these settings. Give it Zone Settings: Edit and run again." },
           { err: "ERR_TOO_MANY_REDIRECTS after setting Flexible", fix: "Your server already forces HTTPS. Set SSL/TLS Encryption Mode to Full or Full (Strict) for those domains." },
           { err: "Error 526 Invalid SSL certificate", fix: "Full (Strict) needs a valid certificate on your server. Install one (Let's Encrypt or Cloudflare Origin Certificate) or use Full." },
@@ -13840,7 +13825,7 @@
           { label: "SSL Shopper Check", url: "https://www.sslshopper.com/ssl-checker.html" },
           { label: "Tab 16 Site & SSL Checker", tab: "sitecheck" }
         ],
-        tips: "There is no Dry-Run here and every run sets all three settings on every listed domain, so check the dropdowns first (SSL mode starts on Flexible). **Pick the one Cloudflare account that owns the domains**, and read the details: a PASSED row can still show `HTTPS Err` or `Purge Err`."
+        tips: "There is no Dry-Run here and every run sets all three settings on every listed domain, so check the dropdowns first (SSL mode starts on Flexible). **Pick the one Cloudflare account that owns the domains**, and read the details: a PASSED row can still show `HTTPS Err` or `Rewrites Err`."
       },
       redir: {
         label: "4. Bulk Domain Redirects (301 / 302 Page Rules)",
